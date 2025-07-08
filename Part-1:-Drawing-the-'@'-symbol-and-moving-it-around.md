@@ -271,6 +271,18 @@ That's all there is! Here, we've added cardinal direction support for the arrow 
 
 Raylib-Go has a clamp function that comes in handy here - we can define the value being clamped, as well as min and max values. The output can be assigned back to the drawable entity. Boot up the game again, and you'll see the player is stuck on screen. Remember, the x and y values are grid-based, which is why our max values are just the grid width and height. We also subtract one from the 'max' values - this is because the drawn position is from the top-left of the sprite, and we need to leave buffer on the bottom and right edges of the screen to still show the player sprite.
 
+In order to exercise this code, we need to add the following to `game.go`:
+```diff
+@@ -28,9 +28,7 @@ func (g *Game) render() {
+        rl.EndDrawing()
+ }
+ 
+-func (g *Game) update() {}
++func (g *Game) update() {
++       g.player.update()
++}
+```
+
 ## Respecting keys that are down, not just pressed
 At this point, we've got a player that can be drawn to the screen and moved around. However, the player only moves once per key press. Sometimes, especially on larger maps, we'll want the player to keep moving without us hammering the move key. This is a bit more verbose with raylib - we can check to see if a key is down, but then we'll need to loop through _every_ key we have support for! In addition, what if the player has multiple move keys pressed? If the player presses down _and_ J, do they move twice as fast?
 
