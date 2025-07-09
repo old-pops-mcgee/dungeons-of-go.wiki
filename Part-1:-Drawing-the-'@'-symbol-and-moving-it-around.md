@@ -286,4 +286,275 @@ In order to exercise this code, we need to add the following to `game.go`:
 ## Respecting keys that are down, not just pressed
 At this point, we've got a player that can be drawn to the screen and moved around. However, the player only moves once per key press. Sometimes, especially on larger maps, we'll want the player to keep moving without us hammering the move key. This is a bit more verbose with raylib - we can check to see if a key is down, but then we'll need to loop through _every_ key we have support for! In addition, what if the player has multiple move keys pressed? If the player presses down _and_ J, do they move twice as fast?
 
-TODO: Implement keydown functionality
+A solution for this borrows from the libtcod tutorial - namely, mapping button presses to actions. Essentially, every frame we'll collect any buttons that may be pressed - if those buttons are down, we'll flip a toggle on an "action map". So if we detect the down button _and_ the right button pressed, we'll apply the changes for both actions in the update for the player. This will allow us to keep track of multiple simultaneous button presses, and decouple the input handling from specific position applications (this will come in handy later when we have multiple 'screens' and different game modes).
+
+So let's do some refactoring - first, we want to represent the discrete movement actions - MOVE_N, MOVE_NW, MOVE_W, .... To accomplish this, create a new file `action_enums.go` and add the following:
+```
+package main
+
+import rl "github.com/gen2brain/raylib-go/raylib"
+
+type MovementAction int
+
+type MovementDelta struct {
+	dx int
+	dy int
+}
+
+const (
+	MOVE_N MovementAction = iota
+	MOVE_NW
+	MOVE_W
+	MOVE_SW
+	MOVE_S
+	MOVE_SE
+	MOVE_E
+	MOVE_NE
+)
+
+// Maps the input keys to the movement actions they should correspond to
+var MOVEMENT_KEYS map[int]MovementAction = map[int]MovementAction{
+	rl.KeyLeft:  MOVE_W,
+	rl.KeyKp4:   MOVE_W,
+	rl.KeyH:     MOVE_W,
+	rl.KeyRight: MOVE_E,
+	rl.KeyKp6:   MOVE_E,
+	rl.KeyL:     MOVE_E,
+	rl.KeyUp:    MOVE_N,
+	rl.KeyKp8:   MOVE_N,
+	rl.KeyK:     MOVE_N,
+	rl.KeyDown:  MOVE_S,
+	rl.KeyKp2:   MOVE_S,
+	rl.KeyJ:     MOVE_S,
+	rl.KeyY:     MOVE_NW,
+	rl.KeyKp7:   MOVE_NW,
+	rl.KeyU:     MOVE_NE,
+	rl.KeyKp9:   MOVE_NE,
+	rl.KeyB:     MOVE_SW,
+	rl.KeyKp1:   MOVE_SW,
+	rl.KeyN:     MOVE_SE,
+	rl.KeyKp3:   MOVE_SE,
+}
+
+// Maps the movement actions to the movement delta on the game grid
+var MOVEMENT_DELTAS map[MovementAction]MovementDelta = map[MovementAction]MovementDelta{
+	MOVE_N:  {dx: 0, dy: -1},
+	MOVE_NW: {dx: -1, dy: -1},
+	MOVE_W:  {dx: -1, dy: 0},
+	MOVE_SW: {dx: -1, dy: 1},
+	MOVE_S:  {dx: 0, dy: 1},
+	MOVE_SE: {dx: 1, dy: 1},
+	MOVE_E:  {dx: 1, dy: 0},
+	MOVE_NE: {dx: 1, dy: -1},
+}
+
+```
+Here, we've defined several constants, types, and vars that will be useful for handling movement actions, mapping those actions to translations on the game grid, and the keys that should trigger those actions.
+
+Next, we'll want to store whether an action has been detected or not. One way we could do this is with a set - if a movement action is needed, add it to the set. Process the full set during the player update, and then clear the set. However, Go doesn't provide a set - instead, we'll use a map that maps MovementAction to a bool (with the presence of a movement action meaning it belongs in the 'set'). Since this mapping only really applies to a player concept (other drawable entities will have other ways of handling movement and attack actions), let's create a player struct that can embed our drawable entity. Create `player.go` and add the following:
+```
+package main
+
+import "image/color"
+
+type Player struct {
+	game              *Game
+	drawableEntity    DrawableEntity
+	movementActionSet map[MovementAction]bool
+}
+
+func initPlayer(g *Game, x int, y int, sx int, sy int, s int, t color.RGBA) Player {
+	return Player{
+		game:              g,
+		drawableEntity:    initDrawableEntity(g, x, y, sx, sy, s, t),
+		movementActionSet: map[MovementAction]bool{},
+	}
+}
+
+func (p *Player) render() {
+	p.drawableEntity.render()
+}
+
+func (p *Player) update() {
+	// Process movements from movement action
+	for movement := range p.movementActionSet {
+		movementDelta := MOVEMENT_DELTAS[movement]
+		p.drawableEntity.x += movementDelta.dx
+		p.drawableEntity.y += movementDelta.dy
+
+		// Clear the movement from the action set
+		delete(p.movementActionSet, movement)
+	}
+
+	// Clamp the position of the player's drawable entity
+	p.drawableEntity.update()
+}
+```
+
+This uses a new player object that not only contains the drawable entity concept from earlier, but also includes a movement action set that will store what movement actions have been detected and require processing. The final step here is to pipe this player concept into the existing game logic. In `game.go`, make the following edits:
+```diff
+@@ -6,14 +6,14 @@ import (
+ 
+ type Game struct {
+        spritesheet rl.Texture2D
+-       player      DrawableEntity
++       player      Player
+ }
+ 
+ func initGame() Game {
+        game := Game{
+                spritesheet: rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
+        }
+-       game.player = initDrawableEntity(&game, 4, 4, 0, 4, Scale, rl.White)
++       game.player = initPlayer(&game, 4, 4, 0, 4, Scale, rl.White)
+        return game
+ }
+ 
+@@ -33,26 +33,9 @@ func (g *Game) update() {
+ }
+ 
+ func (g *Game) handleInput() {
+-       switch rl.GetKeyPressed() {
+-       case rl.KeyLeft, rl.KeyKp4, rl.KeyH:
+-               g.player.x -= 1
+-       case rl.KeyRight, rl.KeyKp6, rl.KeyL:
+-               g.player.x += 1
+-       case rl.KeyUp, rl.KeyKp8, rl.KeyK:
+-               g.player.y -= 1
+-       case rl.KeyDown, rl.KeyKp2, rl.KeyJ:
+-               g.player.y += 1
+-       case rl.KeyY, rl.KeyKp7:
+-               g.player.y -= 1
+-               g.player.x -= 1
+-       case rl.KeyU, rl.KeyKp9:
+-               g.player.y -= 1
+-               g.player.x += 1
+-       case rl.KeyB, rl.KeyKp1:
+-               g.player.y += 1
+-               g.player.x -= 1
+-       case rl.KeyN, rl.KeyKp3:
+-               g.player.y += 1
+-               g.player.x += 1
++       for key, action := range MOVEMENT_KEYS {
++               if rl.IsKeyDown(key) {
++                       g.player.movementActionSet[action] = true
++               }
+        }
+ }
+```
+
+Here, we've essentially done two things:
+1. Swapped out the drawable entity representation of the player in the game to the Player struct (remember, we still have the drawable entity embedded)
+2. Removed the hardcoded "GetKeyPressed" logic for an iteration over all possible movement keys to see which ones are pressed
+
+If you build and run the project again, you'll see that the character moves when the movement key is pressed down - you don't need to keep pressing it. You'll also notice that the player moves _very_ rapidly - we're processing ~60 key presses per second, meaning even a simple tap will shoot the player a few spaces before the player can react. We'll add in a simple 'cooldown' in processing player input, just so the player has more time to react. Still in `game.go`, let's add the following:
+```diff
+@@ -4,14 +4,18 @@ import (
+        rl "github.com/gen2brain/raylib-go/raylib"
+ )
+ 
++const PLAYER_INPUT_COOLDOWN int = 6
++
+ type Game struct {
+-       spritesheet rl.Texture2D
+-       player      Player
++       spritesheet                rl.Texture2D
++       player                     Player
++       playerInputCooldownCounter int
+ }
+ 
+ func initGame() Game {
+        game := Game{
+-               spritesheet: rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
++               spritesheet:                rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
++               playerInputCooldownCounter: PLAYER_INPUT_COOLDOWN,
+        }
+        game.player = initPlayer(&game, 4, 4, 0, 4, Scale, rl.White)
+        return game
+@@ -29,13 +33,27 @@ func (g *Game) render() {
+ }
+ 
+ func (g *Game) update() {
++       // Update the player
+        g.player.update()
++
++       // Update the cooldown timer
++       g.playerInputCooldownCounter = max(0, g.playerInputCooldownCounter-1)
+ }
+ 
+ func (g *Game) handleInput() {
+-       for key, action := range MOVEMENT_KEYS {
+-               if rl.IsKeyDown(key) {
+-                       g.player.movementActionSet[action] = true
++       if g.playerInputCooldownCounter <= 0 {
++               processedKey := false
++               for key, action := range MOVEMENT_KEYS {
++                       if rl.IsKeyDown(key) {
++                               g.player.movementActionSet[action] = true
++                               processedKey = true
++                       }
++               }
++
++               // If we processed a key, reset the cooldown timer
++               if processedKey {
++                       g.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
+                }
+        }
++
+ }
+```
+
+This cooldown timer will still let the player press 10 movement keys per second - responsive enough where the player shouldn't feel like the game is 'lagging', but not so snappy that they shoot past their target. Build and run the project, and play around with it! If you feel the movement is off, mess around with the PLAYER_INPUT_COOLDOWN value. This value is the initial cooldown - once the counter reaches zero, we wait until we have processed a movement key (so players don't miss a window and need to wait for the next one), and then we reset the cool down timer.
+
+## A minor note on the screen size
+While you've likely been rebuilding and testing the project locally, we don't want to forget about the web build! Since we're only dealing with textures and basic input so far, the functionality is the same between build types. However, if you run the project in the web server, you might notice that your character can still go off screen. This isn't because the clamping logic is wrong - instead, it's because the browser isn't necessarily rendering the grid with the same density as the desktop build is. To solve this, we'll want to move the window grid height, width, and scale into our desktop and window build files. Since we're now storing window properties alongside the loop logic, let's rename the files as well.
+
+First, rename `desktoploop.go` to `desktop_env.go`, and `webloop.go` to `web_env.go`. Once those files are renamed, make the following changes.
+
+In `main.go`:
+```diff
+@@ -2,10 +2,6 @@ package main
+ 
+ import rl "github.com/gen2brain/raylib-go/raylib"
+ 
+-var WindowGridWidth int = 80
+-var WindowGridHeight int = 50
+-var Scale int = 2
+-
+ func main() {
+        rl.InitWindow(int32(WindowGridWidth*Scale*BASE_SPRITE_WIDTH), int32(WindowGridHeight*Scale*BASE_SPRITE_HEIGHT), "Hello World")
+        rl.InitAudioDevice()
+```
+
+In `desktop_env.go`:
+```diff
+@@ -4,6 +4,11 @@ package main
+ 
+ import rl "github.com/gen2brain/raylib-go/raylib"
+ 
++// Define desktop values
++var WindowGridWidth int = 80
++var WindowGridHeight int = 50
++var Scale int = 2
++
+ func (game *Game) run() {
+        for !rl.WindowShouldClose() {
+                game.handleInput()
+```
+
+And in `web_env.go`:
+```diff
+@@ -11,6 +11,10 @@ import (
+ //go:embed assets
+ var ASSETS embed.FS
+ 
++var WindowGridWidth int = 80
++var WindowGridHeight int = 50
++var Scale int = 1
++
+ func init() {
+        rl.AddFileSystem(ASSETS)
+ }
+```
+
+You'll notice here that all I really changed was the scale - your mileage may vary, but when playing the game on a web browser I found that the normal scale was big enough to see easily, while the desktop build required me to scale things up. Feel free to play around with the size and scale of the windows. Also, don't worry about the web build centering right now - depending on how the game is uploaded, the frame will be centered automatically (for example, if uploading to the player in itch.io), and we can manipulate the index page later as needed.
