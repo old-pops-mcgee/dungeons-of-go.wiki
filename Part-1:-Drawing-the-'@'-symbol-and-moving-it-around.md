@@ -558,3 +558,6 @@ And in `web_env.go`:
 ```
 
 You'll notice here that all I really changed was the scale - your mileage may vary, but when playing the game on a web browser I found that the normal scale was big enough to see easily, while the desktop build required me to scale things up. Feel free to play around with the size and scale of the windows. Also, don't worry about the web build centering right now - depending on how the game is uploaded, the frame will be centered automatically (for example, if uploading to the player in itch.io), and we can manipulate the index page later as needed.
+
+## Wrapping Up
+So this was a pretty long section, and all we have to 'show' for it is a player moving around the screen. Some of this is complicated by the fact that raylib doesn't have some of the roguelike helper functions that libtcod does - however, raylib will allow us to have nicer graphical effects as well as a more general toolbelt for games programming beyond roguelikes. We also peaked ahead a little bit on the normal roguelike tutorial, setting up some structs and render functionality that will help us out in future pages.
