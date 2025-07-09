@@ -1,6 +1,6 @@
 Welcome to Part 2 of the tutorial! You'll notice that the title of this page is different from the corresponding libtcod tutorial. This is because we kind of already have render functions and a generic entity (thanks to the DrawableEntity struct, which we embedded into our player). We also have the equivalent of our engine class present in `game.go`! So we're going to pick up roughly halfway through the libtcod Part 2, defining tile types to draw a map.
 
-In the original tutorial, there's a lot of numpy work happening to define tiles in a performant way that allows us to iterate over the tiles. However, we don't need to be (AS) concerned with performance here - Go is a much speedier language than Python, and Raylib is also pretty performant. However, there are some good lessons to pull from the numpy approach, so let's outline our design a little big
+In the original tutorial, there's a lot of numpy work happening to define tiles in a performant way that allows us to iterate over the tiles. However, we don't need to be (AS) concerned with performance here - Go is a much speedier language than Python, and Raylib is also pretty performant. However, there are some good lessons to pull from the numpy approach, so let's outline our design a little bit
 
 * We'll have a map concept that (initially) will represent the entirety of our dungeon map
 * This map will be a 1D slice of Tile objects, where each tile will be an instance of one of several basic tile types - initially, just walls and floors
