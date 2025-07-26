@@ -334,32 +334,84 @@ Below are the diffs that are generated as part of this cleanup:
 
 After this refactor, build and run the game. There should be no errors, and the game will run as it did before.
 
-Now, let's create the algorithm we'll use for tunnelling - Bresenham's Line Algorithm.The algorithm will be implemented based off the description found at https://en.wikipedia.org/wiki/Bresenham%27s_line_algorithm . In a new file `algorithms.go`, add the following:
+Now, let's create the algorithm we'll use for tunnelling - Bresenham's Line Algorithm.The algorithm will be implemented based off the description found at https://en.wikipedia.org/wiki/Bresenham%27s_line_algorithm - specifically, the 'complete solution' that accounts for multiple octants of graphing. In a new file `algorithms.go`, add the following:
 ```
 package main
 
-import rl "github.com/gen2brain/raylib-go/raylib"
+import (
+	"math"
+
+	rl "github.com/gen2brain/raylib-go/raylib"
+)
 
 func BresenhamLine(pointA rl.Vector2, pointB rl.Vector2) []rl.Vector2 {
 	outputs := []rl.Vector2{}
+
+	plotLineLow := func(o *[]rl.Vector2, x0 float32, y0 float32, x1 float32, y1 float32) {
+		dx := x1 - x0
+		dy := y1 - y0
+		yi := float32(1)
+
+		if dy < 0 {
+			yi = -1
+			dy *= -1
+		}
+
+		d := (2 * dy) - dx
+		y := y0
+
+		for x := x0; x <= x1; x++ {
+			*o = append(*o, rl.Vector2{X: x, Y: y})
+			if d > 0 {
+				y += yi
+				d += (2 * (dy - dx))
+			} else {
+				d += 2 * dy
+			}
+		}
+	}
+
+	plotLineHigh := func(o *[]rl.Vector2, x0 float32, y0 float32, x1 float32, y1 float32) {
+		dx := x1 - x0
+		dy := y1 - y0
+		xi := float32(1)
+
+		if dx < 0 {
+			xi = -1
+			dy *= -1
+		}
+
+		d := (2 * dx) - dy
+		x := x0
+
+		for y := y0; y <= y1; y++ {
+			*o = append(*o, rl.Vector2{X: x, Y: y})
+			if d > 0 {
+				x += xi
+				d += (2 * (dx - dy))
+			} else {
+				d += 2 * dx
+			}
+		}
+	}
 
 	x0 := pointA.X
 	y0 := pointA.Y
 	x1 := pointB.X
 	y1 := pointB.Y
 
-	dx := x1 - x0
-	dy := y1 - y0
-	d := 2*dy - dx
-	y := y0
-
-	for x := x0; x <= x1; x += 1 {
-		outputs = append(outputs, rl.Vector2{X: x, Y: y})
-		if d > 0 {
-			y++
-			d -= 2 * dx
+	if math.Abs(float64(y1-y0)) < math.Abs(float64(x1-x0)) {
+		if x0 > x1 {
+			plotLineLow(&outputs, x1, y1, x0, y0)
+		} else {
+			plotLineLow(&outputs, x0, y0, x1, y1)
 		}
-		d += 2 * dy
+	} else {
+		if y0 > y1 {
+			plotLineHigh(&outputs, x1, y1, x0, y0)
+		} else {
+			plotLineHigh(&outputs, x0, y0, x1, y1)
+		}
 	}
 
 	return outputs
@@ -395,9 +447,259 @@ Now, we have an algorithm that will let us easily extract the x and y coordinate
 +}
 ```
 
-In this function, we're first determining whether we want the 'corner' to exist such that we move vertically, then horizontally, or to move horizontally and then vertically. With that in place, we can use our bresenham function implementation to extract the coordinates between the start and the corner, and then the corner and the end of the tunnel.  The final step is to then return the list of indices that represent the tiles in the tunnel, so we can go and update the map accordingly.
+In this function, we're first determining whether we want the 'corner' to exist such that we move vertically, then horizontally, or to move horizontally and then vertically. With that in place, we can use our bresenham function implementation to extract the coordinates between the start and the corner, and then the corner and the end of the tunnel.  The final step is to then return the list of indices that represent the tiles in the tunnel, so we can go and update the map accordingly. In `procgen.go`:
+```diff
+@@ -74,5 +79,10 @@ func GenerateDungeon(g *Game, mapWidth int, mapHeight int) GameMap {
+                gMap.Tiles[tileIndex] = Floor
+        }
+ 
++       // Carve out tunnel between rooms
++       for _, tileIndex := range GenerateTunnelIndices(g, r1.GetCenter(), r2.GetCenter()) {
++               gMap.Tiles[tileIndex] = Floor
++       }
++
+        return gMap
+ }
+```
 
-TODO: Build out the tunnels
+If you build and run now, however, you'll see the tunnel is not in the right spot. Instead, the tunnel is up at the top. This is because the width and height are initialized to 0 on the map, and not to the values of 80 and 50. Why is that? Well, there are a couple of issues that need cleaning up here. First, we aren't actually saving the game map we've generated back to the game - so when we look to pull the indices by passing in the game, we'll find that the game's gamemap is not initialized to the right values, and the algorithm is thrown off.
+
+If you properly intialize the map by assigning the generated game map back to the game's gameMap field, we see that the tunnel is roughly around the right height, but skewed. This has to do with the values of the 'center' of a rectangular room. If you were to debug the code and step through to the point where we derive the center, you'll notice that the center coordinate is at a 'half' value. This, in turn, leads to an issue with deriving the index to coordinate values. By flooring the center values to ensure that they are at a map coordinate (remember, the MapCoords struct essentially already did this by casting the values to ints, but Vector2 structs use float32 values), the tunnel will now be where we'd expect it to be.
+
+Put together, the bug fixes look like this in `procgen.go`:
+```diff
+@@ -1,6 +1,7 @@
+ package main
+ 
+ import (
++       "math"
+        "math/rand/v2"
+ 
+        rl "github.com/gen2brain/raylib-go/raylib"
+@@ -24,8 +25,8 @@ func GetNewRectangularRoom(gm *GameMap, tl rl.Vector2, width int, height int) Re
+ 
+ func (r *RectangularRoom) GetCenter() rl.Vector2 {
+        return rl.Vector2{
+-               X: (r.TopLeft.X + r.BottomRight.X) / 2,
+-               Y: (r.TopLeft.Y + r.BottomRight.Y) / 2,
++               X: float32(math.Floor(float64(r.TopLeft.X+r.BottomRight.X) / 2)),
++               Y: float32(math.Floor(float64(r.TopLeft.Y+r.BottomRight.Y) / 2)),
+        }
+ }
+ 
+@@ -45,8 +46,10 @@ func GenerateTunnelIndices(g *Game, pointA rl.Vector2, pointB rl.Vector2) []int
+        // Get the random corner so we can create an L-shaped tunnel
+        var corner rl.Vector2
+        if rand.Float32() < 0.5 {
++               // Move horizontally, then vertically
+                corner = rl.Vector2{X: pointB.X, Y: pointA.Y}
+        } else {
++               // Move vertically, then horizontally
+                corner = rl.Vector2{X: pointA.X, Y: pointB.Y}
+        }
+ 
+@@ -62,10 +65,12 @@ func GenerateTunnelIndices(g *Game, pointA rl.Vector2, pointB rl.Vector2) []int
+ 
+ func GenerateDungeon(g *Game, mapWidth int, mapHeight int) GameMap {
+        gMap := NewGameMap(g, mapWidth, mapHeight)
++       g.gameMap = gMap
+ 
+        r1 := GetNewRectangularRoom(&gMap, rl.Vector2{X: 20, Y: 15}, 10, 15)
+        r2 := GetNewRectangularRoom(&gMap, rl.Vector2{X: 35, Y: 15}, 10, 15)
+ 
++       // Carve out rooms
+        for _, tileIndex := range r1.GetInnerIndices() {
+                gMap.Tiles[tileIndex] = Floor
+        }
+@@ -74,5 +79,10 @@ func GenerateDungeon(g *Game, mapWidth int, mapHeight int) GameMap {
+                gMap.Tiles[tileIndex] = Floor
+        }
+ 
++       // Carve out tunnel between rooms
++       for _, tileIndex := range GenerateTunnelIndices(g, r1.GetCenter(), r2.GetCenter()) {
++               gMap.Tiles[tileIndex] = Floor
++       }
++
+        return gMap
+ }
+```
+
+## A Minor Movement Bug-Fix
+Taking a step back for a moment, you've likely been playing around with the movement a bit now that we have something to move around _in_. You may also have noticed that if you were to hold two keys down moving in the same direction (for example the 'north' and 'northeast' keys), your character moves faster.
+
+If we look at the update code in `player.go`, we can figure out why:
+```
+func (p *Player) update() {
+	// Process movements from movement action
+	for movement := range p.movementActionSet {
+		movementDelta := MOVEMENT_DELTAS[movement]
+
+		// Find the target coordinates
+		targetCoords := p.drawableEntity.mapCoords
+		targetCoords.X += float32(movementDelta.dx)
+		targetCoords.Y += float32(movementDelta.dy)
+
+		if p.isValidMovementTarget(targetCoords) {
+			p.drawableEntity.mapCoords = targetCoords
+		}
+
+		// Clear the movement from the action set
+		delete(p.movementActionSet, movement)
+	}
+}
+```
+
+Here, we process each movement in the movement action set individually, and update the player after we've processed each one. This means that, if we hold down two movement keys, we're actually going to process the two movements individually. If we hold down 'north' and 'northeast', the deltaY value will be -1 for _each movement_ ... and the total deltaY will be -2!!
+
+To fix this, we want to accumulate all of the deltas together _before_ we make any changes to the player position, and clamp movement in either direction to one step per update. Once we have the final clamped sum, _then_ we can validate the target location. This change looks as follows:
+```diff
+@@ -25,22 +25,30 @@ func (p *Player) render() {
+ }
+ 
+ func (p *Player) update() {
+-       // Process movements from movement action
+-       for movement := range p.movementActionSet {
+-               movementDelta := MOVEMENT_DELTAS[movement]
+-
+-               // Find the target coordinates
+-               targetCoords := p.drawableEntity.mapCoords
+-               targetCoords.X += float32(movementDelta.dx)
+-               targetCoords.Y += float32(movementDelta.dy)
++       var movementDelta MovementDelta
+ 
+-               if p.isValidMovementTarget(targetCoords) {
+-                       p.drawableEntity.mapCoords = targetCoords
+-               }
++       // Process movements from each movement action
++       for movement := range p.movementActionSet {
++               tempMovementDelta := MOVEMENT_DELTAS[movement]
++               movementDelta.dx += tempMovementDelta.dx
++               movementDelta.dy += tempMovementDelta.dy
+ 
+                // Clear the movement from the action set
+                delete(p.movementActionSet, movement)
+        }
++
++       // Clamp the movement deltas to ensure we don't process to big a step
++       movementDelta.dx = int(rl.Clamp(float32(movementDelta.dx), -1, 1))
++       movementDelta.dy = int(rl.Clamp(float32(movementDelta.dy), -1, 1))
++
++       // Find the target coordinates
++       targetCoords := p.drawableEntity.mapCoords
++       targetCoords.X += float32(movementDelta.dx)
++       targetCoords.Y += float32(movementDelta.dy)
++
++       if p.isValidMovementTarget(targetCoords) {
++               p.drawableEntity.mapCoords = targetCoords
++       }
+ }
+ 
+ func (p *Player) isValidMovementTarget(targetCoords rl.Vector2) bool {
+```
 ## Basic dungeon generation
+Now, on to the final section of this part of the tutorial - using the pieces we've built to put together an actual dungeon!
+
+First, we need to add support for detecting if two rooms intersect. In `procgen.go`, let's add the following:
+```diff
+@@ -40,6 +40,13 @@ func (r *RectangularRoom) GetInnerIndices() []int {
+        return indices
+ }
+ 
++func (r *RectangularRoom) Intersects(other RectangularRoom) bool {
++       return r.TopLeft.X <= other.BottomRight.X &&
++               r.BottomRight.X >= other.TopLeft.X &&
++               r.TopLeft.Y <= other.BottomRight.Y &&
++               r.BottomRight.Y >= other.TopLeft.Y
++}
++
+ func GenerateTunnelIndices(g *Game, pointA rl.Vector2, pointB rl.Vector2) []int {
+        coords := []rl.Vector2{}
+        indices := []int{}
+```
+
+Next, we'll define the parameters of the map. For now, we'll store some simple variables in the game file - this will be cleaned up later on. In `game.go`:
+```diff
+@@ -8,6 +8,10 @@ const PLAYER_INPUT_COOLDOWN int = 6
+ 
+ var cameraZoom float32 = 2
+ 
++var roomMaxSize int = 10
++var roomMinSize int = 6
++var maxRooms int = 30
++
+ type Game struct {
+        spritesheet                rl.Texture2D
+        player                     Player
+```
+
+Now, let's update the dungeon generation function accordingly in `procgen.go`
+```diff
+@@ -63,25 +70,47 @@ func GenerateTunnelIndices(g *Game, pointA rl.Vector2, pointB rl.Vector2) []int
+        return indices
+ }
+ 
+-func GenerateDungeon(g *Game, mapWidth int, mapHeight int) GameMap {
++func GenerateDungeon(g *Game, maxRooms int, roomMaxSize int, roomMinSize int, mapWidth int, mapHeight int) GameMap {
+        gMap := NewGameMap(g, mapWidth, mapHeight)
+        g.gameMap = gMap
+ 
+-       r1 := GetNewRectangularRoom(&gMap, rl.Vector2{X: 20, Y: 15}, 10, 15)
+-       r2 := GetNewRectangularRoom(&gMap, rl.Vector2{X: 35, Y: 15}, 10, 15)
+-
+-       // Carve out rooms
+-       for _, tileIndex := range r1.GetInnerIndices() {
+-               gMap.Tiles[tileIndex] = Floor
+-       }
++       roomList := []RectangularRoom{}
++
++       for range maxRooms {
++               // Generate the properties of the random room
++               roomWidth := rand.IntN(roomMaxSize-roomMinSize) + roomMinSize
++               roomHeight := rand.IntN(roomMaxSize-roomMinSize) + roomMinSize
++               x := rand.IntN(gMap.Width - roomWidth - 1)
++               y := rand.IntN(gMap.Height - roomHeight - 1)
++               newRoom := GetNewRectangularRoom(&gMap, rl.Vector2{X: float32(x), Y: float32(y)}, roomWidth, roomHeight)
++
++               // Ensure the room doesn't intersect with an existing room
++               canAddRoom := true
++               if slices.ContainsFunc(roomList, newRoom.Intersects) {
++        		canAddRoom = false
++		}
++ 
+-       for _, tileIndex := range r2.GetInnerIndices() {
+-               gMap.Tiles[tileIndex] = Floor
+-       }
++               // If the room is valid, put it in
++               if canAddRoom {
++                       for _, tileIndex := range newRoom.GetInnerIndices() {
++                               gMap.Tiles[tileIndex] = Floor
++                       }
++
++                       if len(roomList) == 0 {
++                               // Put the player in the first room
++                               g.player.drawableEntity.mapCoords = newRoom.GetCenter()
++                       } else {
++                               for _, tileIndex := range GenerateTunnelIndices(g, newRoom.GetCenter(), roomList[len(roomList)-1].GetCenter()) {
++                                       gMap.Tiles[tileIndex] = Floor
++                               }
++                       }
++
++                       roomList = append(roomList, newRoom)
++               }
+ 
+-       // Carve out tunnel between rooms
+-       for _, tileIndex := range GenerateTunnelIndices(g, r1.GetCenter(), r2.GetCenter()) {
+-               gMap.Tiles[tileIndex] = Floor
+        }
+ 
+        return gMap
+```
+
+Breaking this down, we start with an empty list of rooms. While we are not at our limit of 'max rooms', we will generate a new room with random height, width, and origin point. For each generated room, we check to see if it intersects with any other room we've already mapped - if we find an intersection, we move on. Otherwise, we start the process of carving out the room. 
+
+If this is the first time we're carving out a room, we make sure we place the player in the center of it - this guarantees that we don't have the player starting in a wall. Otherwise, we find the previous room we carved, and connect it to the current room. Once the room is carved (and connected), we add it to the list. Once we've iterated through the max room number, we return the map to the caller.
+
+You'll notice that the return here is setting the map to the game object, but the game object is being passed in already. Since a lot of the functions here rely on the game object (and not the game map being passed in), we'll remove the assignment and rely on the generate dungeon function assigning the room as a side effect. We may choose to clean this up later once we're generating multiple levels, but for now we'll leave this as is.
 
 ## Wrapping up
+Another section down! At this point, we have an actual map we can traverse, using pieces of map generation that could be extended to other algorithms in the future. Next time, we'll modify the rendering of the map by implementing a field of view algorithm, which will prevent the whole map from being rendered up front.
