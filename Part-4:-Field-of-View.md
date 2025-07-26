@@ -42,3 +42,5 @@ Before we jump into FOV, a minor change for environment-specific behavior. When 
 ```
 
 With this change, the web build is a bit snappier. Obviously, these values can be tweaked to personal preference - the main takeaway here is that the cooldown likely should differ between desktop and web environments.
+
+Additionally, with the camera changes made in Part 2, the viewport size is too large at this point. The WindowWidth and WindowHeight variables were scaled down by a factor of 2 (i.e. removing the `2*` from the definitions in `web_env.go`) to accommodate the web portal size. A reminder - the latest state of the game can be played on the web at https://oldpopsmcgeegaming.itch.io/dungeons-of-go !
