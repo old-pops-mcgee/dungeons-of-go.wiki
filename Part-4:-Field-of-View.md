@@ -258,4 +258,4 @@ Thanks to the FOV implementation and our explored tiles list, rendering the tile
 If you build and run the app now, you'll see the FOV in all it's glory! 
 
 ## Wrapping up
-That's about all there is to adding a field of view
+That's about all there is to adding a field of view. In the next section, we'll start populating the map with enemies and set out the foundation for a combat system!
