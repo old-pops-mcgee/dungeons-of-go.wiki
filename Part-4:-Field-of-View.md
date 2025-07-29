@@ -43,4 +43,222 @@ Before we jump into FOV, a minor change for environment-specific behavior. When 
 
 With this change, the web build is a bit snappier. Obviously, these values can be tweaked to personal preference - the main takeaway here is that the cooldown likely should differ between desktop and web environments.
 
-Additionally, with the camera changes made in Part 2, the viewport size is too large at this point. The WindowWidth and WindowHeight variables were scaled down by a factor of 2 (i.e. removing the `2*` from the definitions in `web_env.go`) to accommodate the web portal size. A reminder - the latest state of the game can be played on the web at https://oldpopsmcgeegaming.itch.io/dungeons-of-go !
+Additionally, with the camera changes made in Part 2, the viewport size is too large at this point. The WindowWidth and WindowHeight variables were scaled down by a factor of 2 (i.e. removing the `2*` from the definitions in `web_env.go`) to accommodate the web portal size. A reminder - the latest state of the game can be played on the web at https://oldpopsmcgeegaming.itch.io/dungeons-of-go ! I also bumped down the desktop window size by a factor of 2, as developing on a monitor was fine but developing on a laptop led to the window being too large.
+
+## Defining visible and explored tiles
+We'll start by defining two new concepts - visible and explored tiles. Up until now, every tile has just existed, and we've rendered it every frame. However, we'll want a way to track whether a tile is currently visible, if a tile used to be visible but isn't now (i.e. "explored"), and all other tiles (which should be hidden completely).
+
+In `game.go`, add the following:
+```diff
+@@ -7,10 +7,12 @@ import (
+ )
+ 
+ type GameMap struct {
+-       game   *Game
+-       Tiles  []Tile
+-       Width  int
+-       Height int
++       game          *Game
++       Tiles         []Tile
++       VisibleTiles  []bool
++       ExploredTiles []bool
++       Width         int
++       Height        int
+ }
+ 
+ func NewGameMap(g *Game, width int, height int) GameMap {
+@@ -20,6 +22,8 @@ func NewGameMap(g *Game, width int, height int) GameMap {
+                Height: height,
+        }
+        gameMap.Tiles = slices.Repeat([]Tile{Wall}, width*height)
++       gameMap.VisibleTiles = slices.Repeat([]bool{false}, width*height)
++       gameMap.ExploredTiles = slices.Repeat([]bool{false}, width*height)
+        return gameMap
+ }
+```
+
+This will let us track all the tiles that are visible and explored, using the same index values we'd use to define the tiles. Now that we have a way to distinguish between visible and explored tiles, let's add in a means of visually distinguishing them. We'll start by defining a new 'light graphic' field on tiles, which will represent the tiles when they're lit up. In `tiles.go`:
+```diff
+@@ -13,20 +13,32 @@ type TileGraphic struct {
+ }
+ 
+ type Tile struct {
+-       Walkable    bool
+-       Transparent bool
+-       DarkGraphic TileGraphic
++       Walkable     bool
++       Transparent  bool
++       DarkGraphic  TileGraphic
++       LightGraphic TileGraphic
+ }
+ 
+-func NewTile(walkable bool, transparent bool, darkGraphic TileGraphic) Tile {
++func NewTile(walkable bool, transparent bool, darkGraphic TileGraphic, lightGraphic TileGraphi
+c) Tile {
+        return Tile{
+-               Walkable:    walkable,
+-               Transparent: transparent,
+-               DarkGraphic: darkGraphic,
++               Walkable:     walkable,
++               Transparent:  transparent,
++               DarkGraphic:  darkGraphic,
++               LightGraphic: lightGraphic,
+        }
+ }
+ 
+ /* Tile types */
+-var Floor Tile = NewTile(true, true, TileGraphic{TileGlyph: FloorGlyph, FGColor: rl.Gray, BGCo
+lor: rl.Black})
++var Floor Tile = NewTile(
++       true,
++       true,
++       TileGraphic{TileGlyph: FloorGlyph, FGColor: rl.Gray, BGColor: rl.Black},
++       TileGraphic{TileGlyph: FloorGlyph, FGColor: rl.LightGray, BGColor: rl.DarkGray},
++)
+ 
+-var Wall Tile = NewTile(false, false, TileGraphic{TileGlyph: WallGlyph, FGColor: rl.Brown, BGC
+olor: rl.Black})
++var Wall Tile = NewTile(
++       false,
++       false,
++       TileGraphic{TileGlyph: WallGlyph, FGColor: rl.DarkBrown, BGColor: rl.Black},
++       TileGraphic{TileGlyph: WallGlyph, FGColor: rl.Brown, BGColor: rl.DarkGray},
++)
+```
+
+Next, we'll add a special graphic tile to represent an unexplored and unseen tile - this will be a 'shroud' graphic, and will be a black square. First, let's define the glyph we'll use for this, in `glyphs.go`:
+```diff
+@@ -8,3 +8,4 @@ type Glyph struct {
+ var PlayerGlyph Glyph = Glyph{GX: 0, GY: 4} // @
+ var FloorGlyph Glyph = Glyph{GX: 14, GY: 2} // .
+ var WallGlyph Glyph = Glyph{GX: 3, GY: 2}   // #
++var BoxGlyph Glyph = Glyph{GX: 12, GY: 14}  // Box
+```
+
+With the glyph defined, we can then add the tile graphic (not a full tile, but just the graphic) for the shroud in `tiles.go`:
+```diff
+@@ -28,6 +28,8 @@ func NewTile(walkable bool, transparent bool, darkGraphic TileGraphic, lightGrap
+        }
+ }
+ 
++var Shroud TileGraphic = TileGraphic{TileGlyph: BoxGlyph, FGColor: rl.Gray, BGColor: rl.Black}
++
+ /* Tile types */
+ var Floor Tile = NewTile(
+        true,
+```
+
+At this point, we have the pieces in place to leverage a FOV algorithm and render the tiles appropriately. But, similar to us having no line algorithm, we don't have a built-in FOV algorithm provided by Raylib. Unlike rolling our own line algorithm, we'll be leveraging a pre-built FOV algorithm library specifically for grid-based games.
+
+## Adding support for a FOV algorithm
+In order to support FOV here when we don't have a built in FOV algorithm, we'll be taking advantage of https://github.com/norendren/go-fov. We'll start by adding the import to `game.go`, and adding the fov view object to our game:
+```diff
+@@ -2,6 +2,7 @@ package main
+ 
+ import (
+        rl "github.com/gen2brain/raylib-go/raylib"
++       fov "github.com/norendren/go-fov/fov"
+ )
+ 
+ var cameraZoom float32 = 2
+@@ -16,6 +17,7 @@ type Game struct {
+        playerInputCooldownCounter int
+        gameMap                    GameMap
+        camera                     rl.Camera2D
++       FOVCalc                    *fov.View
+ }
+ 
+ func initGame() Game {
+@@ -32,6 +34,7 @@ func initGame() Game {
+                Rotation: 0,
+                Zoom:     cameraZoom,
+        }
++       game.FOVCalc = fov.New()
+        return game
+ }
+```
+The first time you're adding the package to your program, you'll need to run `go get` to ensure the package is installed (using an IDE like VSCode, this will be a 'quick fix' suggestion).
+
+With the FOV calculator in place, we'll need to make a few tweaks to our game map code to ensure it's compatible with the library. Using the instructions in the FOV readme, we can see that there are three things required:
+* An instance of the View struct (what we've just added)
+* A call to `Compute()` every time the position is updated for the player (we'll add that in a moment)
+* A map that implements the `GridMap` interface - which includes `InBounds` and `IsOpaque`
+
+The interface implementation is the missing piece in the map implementation, but this is an easy fix. We'll start with the `InBounds` function - you'll possibly have already noticed that we have essentially the same function already, called `IsInBounds`. However, instead of taking in x and y directly, we're currently taking in a Vector2 object. Let's adjust that now. First, in `game_map.go`:
+```diff
+@@ -38,8 +38,8 @@ func (g *GameMap) IndexToCoord(index int) rl.Vector2 {
+        }
+ }
+ 
+-func (g *GameMap) IsInBounds(coords rl.Vector2) bool {
+-       return coords.X >= 0 && coords.X < float32(g.Width) && coords.Y >= 0 && coords.Y < float32(g.Height)
++func (g *GameMap) InBounds(X, Y int) bool {
++       return X >= 0 && X < g.Width && Y >= 0 && Y < g.Height
+ }
+ 
+ func (g *GameMap) render() {
+```
+
+There's currently only one caller, in `player.go` - let's update that now:
+```diff
+@@ -53,7 +53,7 @@ func (p *Player) update() {
+ 
+ func (p *Player) isValidMovementTarget(targetCoords rl.Vector2) bool {
+        // Validate the target position is in bounds
+-       if !p.game.gameMap.IsInBounds(targetCoords) {
++       if !p.game.gameMap.InBounds(int(targetCoords.X), int(targetCoords.Y)) {
+                return false
+        }
+```
+
+Now, for the implementation of `IsOpaque` - here, we're going to take the coordinates, define the tile index from the coordinates, and check the `Transparent` property. In `game_map.go`:
+```diff
+@@ -42,6 +42,10 @@ func (g *GameMap) InBounds(X, Y int) bool {
+        return X >= 0 && X < g.Width && Y >= 0 && Y < g.Height
+ }
+ 
++func (g *GameMap) IsOpaque(X, Y int) bool {
++       return !g.Tiles[g.CoordToIndex(rl.Vector2{X: float32(X), Y: float32(Y)})].Transparent
++}
++
+ func (g *GameMap) render() {
+        for index, tile := range g.Tiles {
+                RenderTileBasedGraphic(g.game, tile.DarkGraphic.TileGlyph, g.IndexToCoord(index), tile.DarkGraphic.FGColor)
+```
+
+With these functions in place, we can now implement the 'update' component by updating the view every time the player position updates. We'll add the view radius to the player object first, in `player.go`:
+```diff
+@@ -8,6 +8,7 @@ import (
+ 
+ type Player struct {
+        game              *Game
++       viewRadius        int
+        drawableEntity    DrawableEntity
+        movementActionSet map[MovementAction]bool
+ }
+@@ -15,6 +16,7 @@ type Player struct {
+ func initPlayer(g *Game, m rl.Vector2, gl Glyph, t color.RGBA) Player {
+        return Player{
+                game:              g,
++               viewRadius:        6,
+                drawableEntity:    initDrawableEntity(g, m, gl, t),
+                movementActionSet: map[MovementAction]bool{},
+        }
+```
+
+Then, we'll update the fov in `game.go`:
+```diff
+@@ -56,6 +56,9 @@ func (g *Game) update() {
+        // Update the player
+        g.player.update()
+ 
++       // Update the FOV
++       g.FOVCalc.Compute(&g.gameMap, int(g.player.drawableEntity.mapCoords.X), int(g.player.drawableEntity.mapCoords.Y), g.player.viewRadius)
++
+        // Update the camera
+        g.camera.Target = g.getCameraTarget()
+```
+
+Now, we've got the current visibility being calculated every frame, with minimal changes to the map and player code. The last part is to leverage the FOV to handle the draw code!
+
+## Updating rendering
