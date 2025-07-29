@@ -46,7 +46,7 @@ With this change, the web build is a bit snappier. Obviously, these values can b
 Additionally, with the camera changes made in Part 2, the viewport size is too large at this point. The WindowWidth and WindowHeight variables were scaled down by a factor of 2 (i.e. removing the `2*` from the definitions in `web_env.go`) to accommodate the web portal size. A reminder - the latest state of the game can be played on the web at https://oldpopsmcgeegaming.itch.io/dungeons-of-go ! I also bumped down the desktop window size by a factor of 2, as developing on a monitor was fine but developing on a laptop led to the window being too large.
 
 ## Defining visible and explored tiles
-We'll start by defining two new concepts - visible and explored tiles. Up until now, every tile has just existed, and we've rendered it every frame. However, we'll want a way to track whether a tile is currently visible, if a tile used to be visible but isn't now (i.e. "explored"), and all other tiles (which should be hidden completely).
+We'll start by defining two new concepts - visible and explored tiles. Up until now, every tile has just existed, and we've rendered it every frame. However, we'll want a way to track whether a tile is currently visible, if a tile used to be visible but isn't now (i.e. "explored"), and all other tiles (which should be hidden completely). You'll see shortly that visible tiles will be handled for us as part of our FOV implementation - but explored tiles we'll need to track ourselves.
 
 In `game.go`, add the following:
 ```diff
@@ -60,7 +60,6 @@ In `game.go`, add the following:
 -       Height int
 +       game          *Game
 +       Tiles         []Tile
-+       VisibleTiles  []bool
 +       ExploredTiles []bool
 +       Width         int
 +       Height        int
@@ -71,13 +70,12 @@ In `game.go`, add the following:
                 Height: height,
         }
         gameMap.Tiles = slices.Repeat([]Tile{Wall}, width*height)
-+       gameMap.VisibleTiles = slices.Repeat([]bool{false}, width*height)
 +       gameMap.ExploredTiles = slices.Repeat([]bool{false}, width*height)
         return gameMap
  }
 ```
 
-This will let us track all the tiles that are visible and explored, using the same index values we'd use to define the tiles. Now that we have a way to distinguish between visible and explored tiles, let's add in a means of visually distinguishing them. We'll start by defining a new 'light graphic' field on tiles, which will represent the tiles when they're lit up. In `tiles.go`:
+This will let us track all the tiles that are explored, using the same index values we'd use to define the tiles. Next, let's add in a means of visually distinguishing between explored tiles (visible at some point) from visible tiles (currently visible). We'll start by defining a new 'light graphic' field on tiles, which will represent the tiles when they're lit up. In `tiles.go`:
 ```diff
 @@ -13,20 +13,32 @@ type TileGraphic struct {
  }
@@ -124,28 +122,6 @@ olor: rl.Black})
 +       TileGraphic{TileGlyph: WallGlyph, FGColor: rl.DarkBrown, BGColor: rl.Black},
 +       TileGraphic{TileGlyph: WallGlyph, FGColor: rl.Brown, BGColor: rl.DarkGray},
 +)
-```
-
-Next, we'll add a special graphic tile to represent an unexplored and unseen tile - this will be a 'shroud' graphic, and will be a black square. First, let's define the glyph we'll use for this, in `glyphs.go`:
-```diff
-@@ -8,3 +8,4 @@ type Glyph struct {
- var PlayerGlyph Glyph = Glyph{GX: 0, GY: 4} // @
- var FloorGlyph Glyph = Glyph{GX: 14, GY: 2} // .
- var WallGlyph Glyph = Glyph{GX: 3, GY: 2}   // #
-+var BoxGlyph Glyph = Glyph{GX: 12, GY: 14}  // Box
-```
-
-With the glyph defined, we can then add the tile graphic (not a full tile, but just the graphic) for the shroud in `tiles.go`:
-```diff
-@@ -28,6 +28,8 @@ func NewTile(walkable bool, transparent bool, darkGraphic TileGraphic, lightGrap
-        }
- }
- 
-+var Shroud TileGraphic = TileGraphic{TileGlyph: BoxGlyph, FGColor: rl.Gray, BGColor: rl.Black}
-+
- /* Tile types */
- var Floor Tile = NewTile(
-        true,
 ```
 
 At this point, we have the pieces in place to leverage a FOV algorithm and render the tiles appropriately. But, similar to us having no line algorithm, we don't have a built-in FOV algorithm provided by Raylib. Unlike rolling our own line algorithm, we'll be leveraging a pre-built FOV algorithm library specifically for grid-based games.
@@ -262,3 +238,24 @@ Then, we'll update the fov in `game.go`:
 Now, we've got the current visibility being calculated every frame, with minimal changes to the map and player code. The last part is to leverage the FOV to handle the draw code!
 
 ## Updating rendering
+Thanks to the FOV implementation and our explored tiles list, rendering the tiles is actually quite straightforward - we just need to update the game map's render function to distinguish between visible and explored tiles. If neither of those conditions are met, we'll just not render the tile - meaning the background color is being rendered instead. In `game_map.go`, add the following:
+```diff
+@@ -48,6 +48,12 @@ func (g *GameMap) IsOpaque(X, Y int) bool {
+ 
+ func (g *GameMap) render() {
+        for index, tile := range g.Tiles {
+-               RenderTileBasedGraphic(g.game, tile.DarkGraphic.TileGlyph, g.IndexToCoord(index), tile.DarkGraphic.FGColor)
++               mapCoords := g.IndexToCoord(index)
++               if g.game.FOVCalc.IsVisible(int(mapCoords.X), int(mapCoords.Y)) {
++                       RenderTileBasedGraphic(g.game, tile.LightGraphic.TileGlyph, mapCoords, tile.LightGraphic.FGColor)
++                       g.ExploredTiles[index] = true
++               } else if g.ExploredTiles[index] {
++                       RenderTileBasedGraphic(g.game, tile.DarkGraphic.TileGlyph, mapCoords, tile.DarkGraphic.FGColor)
++               }
+        }
+ }
+```
+If you build and run the app now, you'll see the FOV in all it's glory! 
+
+## Wrapping up
+That's about all there is to adding a field of view
