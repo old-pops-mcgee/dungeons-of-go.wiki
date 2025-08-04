@@ -1,72 +1,28 @@
 Welcome to Part 5 of the Dungeons of Go Tutorial! In this section, we'll be beginning to populate our dungeon level with enemies to attack - while we won't actual get to deal out any damage, we'll have a foundation for our combat that we can leverage in future sections.
 
-## Removing player input cooldown
+## Improving performance
 Before we dive in to adding entities, there is some cleanup we can do in order to improve our performance. You may have noticed, when running this locally or running the web build, that the game's performance is wildly different now that we aren't rendering every tile. Especially on web, where the cool down timer was basically non-existent. The problem here was that we were rendering _every tile_ on the game, regardless of whether or not it was actually in view of the camera.
 
-Prior to our FOV change, that meant we were making 4000 texture draws per frame - even though Raylib will batch draw calls together (assuming they're all made between the beginning and end of drawing mode), that's still a lot of textures to draw. The web assembly build is more susceptible to this than the desktop build (especially one run on a modern machine), but in general we want to be smarter about how we handle rendering calls. With the FOV change, we got some improvement for free - we only render visible or explored tiles.
+Prior to our FOV change, that meant we were making 4000 texture draws per frame - even though Raylib will batch draw calls together (assuming they're all made between the beginning and end of drawing mode), that's still a lot of textures to draw. The web assembly build is more susceptible to performance hits from this than the desktop build (especially one run on a modern machine), but in general we want to be smarter about how we handle rendering calls. With the FOV change, we got some improvement for free - we only render visible or explored tiles.
 
-However, when running this on the web, you're likely to notice a pretty significant drop in performance as more of the map gets explored. As a quick test, I added an FPS counter (`rl.DrawFPS(0, 0)` to draw a counter in the top-left corner), and observed the framerate drop from 59 FPS down to 27 FPS just by exploring a map. If we want larger maps or more entities on screen, this is going to get even worse. So, we want to ensure that we're only attempting to draw tiles if the tiles are actually visible on the screen - with our zoomed in window and a standard 80 by 50 grid, we'd be able to cut down our draw calls by a factor of four (assuming every space on screen was being rendered, we'd have a 40 x 25 grid because of the 2x zoom); in reality, there will be even fewer calls as not every spot is likely to be rendered. With this performance improvement, we also can cap the framerate and ensure it behaves pretty consistently, instead of needing the input cooldown timer to be different between web and dev.
+However, when running this on the web, you're likely to notice a pretty significant drop in performance as more of the map gets explored. As a quick test, I added an FPS counter (`rl.DrawFPS(0, 0)` to draw a counter in the top-left corner), and observed the framerate drop from 59 FPS down to 27 FPS just by exploring a map. If we want larger maps or more entities on screen, this is going to get even worse. So, we want to ensure that we're only attempting to draw tiles if the tiles are actually visible on the screen - with our zoomed in window and a standard 80 by 50 grid, we'd be able to cut down our draw calls by a factor of four (assuming every space on screen was being rendered, we'd have a 40 x 25 grid because of the 2x zoom); in reality, there will be even fewer calls as not every spot is likely to be rendered. 
 
-So, let's start by removing the cooldown timer. We need to remove the constants from `desktop_env.go` and `web_env.go`, and then remove the playerInputCooldownTimer from `game.go`. With the cooldown counter gone, we'll also be able to simplify the input and update logic. The diffs will look as follows:
-**game.go**
+While it might seem that this could remove the cooldown timer, we do want to keep the timer to allow for input processing to happen more frequently. If we we removed the cooldown timer and capped framerate to provide the same kind of movement speed we're seeing right now, the FPS would be capped at 8 (60 FPS with a cooldown timer of 8 means 7.5 render calls per second, so ~8 FPS from a render perspective). But that would also mean that the main game loop would only run 8 times per second - and this would lead to situations where the input polling lags. 
+
+To address this, we're going to update `game.go` to store the input cooldown const (to keep consistent behavior between web and desktop):
 ```diff
-@@ -12,12 +12,11 @@ var roomMinSize int = 6
- var maxRooms int = 30
+@@ -5,6 +5,8 @@ import (
+        fov "github.com/norendren/go-fov/fov"
+ )
  
- type Game struct {
--       spritesheet                rl.Texture2D
--       player                     Player
--       playerInputCooldownCounter int
--       gameMap                    GameMap
--       camera                     rl.Camera2D
--       FOVCalc                    *fov.View
-+       spritesheet rl.Texture2D
-+       player      Player
-+       gameMap     GameMap
-+       camera      rl.Camera2D
-+       FOVCalc     *fov.View
- }
-
- func initGame() Game {
-        game := Game{
--               spritesheet:                rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
--               playerInputCooldownCounter: PLAYER_INPUT_COOLDOWN,
-+               spritesheet: rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
-        }
-        game.player = initPlayer(&game, rl.Vector2{X: 25, Y: 20}, PlayerGlyph, rl.White)
-        // This function assigns the new dungeon to the game map
-@@ -61,27 +60,14 @@ func (g *Game) update() {
++const PLAYER_INPUT_COOLDOWN int = 4
++
+ var cameraZoom float32 = 2
  
-        // Update the camera
-        g.camera.Target = g.getCameraTarget()
--
--       // Update the cooldown timer
--       g.playerInputCooldownCounter = max(0, g.playerInputCooldownCounter-1)
- }
- 
- func (g *Game) handleInput() {
--       if g.playerInputCooldownCounter <= 0 {
--               processedKey := false
--               for key, action := range MOVEMENT_KEYS {
--                       if rl.IsKeyDown(key) {
--                               g.player.movementActionSet[action] = true
--                               processedKey = true
--                       }
--               }
--
--               // If we processed a key, reset the cooldown timer
--               if processedKey {
--                       g.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
-+       for key, action := range MOVEMENT_KEYS {
-+               if rl.IsKeyDown(key) {
-+                       g.player.movementActionSet[action] = true
-                }
-        }
--
- }
+ var roomMaxSize int = 10
 ```
 
-**desktop_env.go**
+and remove it from the env files (below, we have `desktop_env.go` - do the same to the web build):
 ```diff
 @@ -10,8 +10,6 @@ var GridHeight int = 50
  var WindowWidth int = GridWidth * BASE_SPRITE_WIDTH
@@ -79,34 +35,19 @@ So, let's start by removing the cooldown timer. We need to remove the constants 
                 game.handleInput()
 ```
 
-**web_env.go**
-```diff
-@@ -16,8 +16,6 @@ var GridHeight int = 50
- var WindowWidth int = GridWidth * BASE_SPRITE_WIDTH
- var WindowHeight int = GridHeight * BASE_SPRITE_HEIGHT
- 
--const PLAYER_INPUT_COOLDOWN int = 1
--
- func init() {
-        rl.AddFileSystem(ASSETS)
- }
-```
-
-Now, with the cooldown timer gone, we'll be tied strictly to the framerate. So let's cap the framerate to something a bit less responsive than 60fps - which will prevent the player holding down the key too long and shooting past their target. In `main.go`:
+You'll notice that the cooldown is set to 4 instead of 8. While we're keeping a higher framerate to eliminate stutter in input processing, we still want to process an update slow enough to give the player time to react and not overshoot their target. Since the game is turnbased and shouldn't require real-time reaction, we'll be setting the target FPS to 30, and the cooldown timer to 4. This gives us the same update rate, but doesn't stress the system as much (running 30 loops per second instead of 60). So in `main.go`, update the framerate:
 ```diff
 @@ -5,7 +5,7 @@ import rl "github.com/gen2brain/raylib-go/raylib"
  func main() {
         rl.InitWindow(int32(WindowWidth), int32(WindowHeight), "Hello World")
         rl.InitAudioDevice()
 -       rl.SetTargetFPS(60)
-+       rl.SetTargetFPS(8)
++       rl.SetTargetFPS(30)
  
         game := initGame()
 ```
 
-8 may seem like a crazy small number of frames per second, but remember - on the desktop, we had an FPS of 60 but were only processing inputs once our cooldown timer reached zero (starting from an initial value of 8). So there were only 7.5 'processing events' that would have occurred per second (60 / 8), meaning 8 FPS would give us about the same number of processing events per second.
-
-This may work fine for desktop builds, but an FPS of 8 for the web is still going to exhibit some problems. So we also want to _only_ render textures that are currently in the camera's viewport. If we view the player as the center of the viewport, then a tile that is more than 0.5*viewport width away from the player horizontally (or 0.5*viewport height vertically) is outside the scope of the camera and does not need to be rendered. So in `game_map.go`, let's update the render function:
+This may work fine for desktop builds, but an FPS of 30 for the web is still going to exhibit some problems. So we also want to _only_ render textures that are currently in the camera's viewport. If we view the player as the center of the viewport, then a tile that is more than 0.5*viewport width away from the player horizontally (or 0.5*viewport height vertically) is outside the scope of the camera and does not need to be rendered. So in `game_map.go`, let's update the render function:
 ```diff
 @@ -1,6 +1,7 @@
  package main
@@ -146,9 +87,7 @@ This may work fine for desktop builds, but an FPS of 8 for the web is still goin
 
 The main takeaway here is the viewport calculation. We know that without any zoom, the window size is `(GridWidth*BASE_PIXEL_WIDTH)` x `(GridHeight*BASE_PIXEL_HEIGHT)`. Since we're processing the tile map coordinates (which are of the format x,y and based on grid position), we can say that the default window is GridWidth x GridHeight. Our buffer only needs to be half of that (remember, we want to know if the tile is more than half the directional buffer away), so the buffer width with no zoom would be GridWidth/2 * GridHeight/2 . However, we _are_ zoomed in, so we want to further reduce the scope of the buffer - hence GridWidth/(2*zoom) x GridHeight/(2*zoom). You'll notice we added 1 to this calculation - this adds one extra character worth of buffer before we stop rendering. It's not _as_ performant, but also ensures that if the camera update is processed before we render the next layer of tiles, we won't run into a situation where the newest layer of tiles on a move get processed _after_ the camera moves.
 
-If you build and run this now, things will look the same - if you ran this on web, you'd probably notice the performance is a bit better (or at least more consistent). However, if you move too far away, you'll see the tiles stop getting rendered. Why is that?
-
-While I encourage you the reader to do some debugging of this issue, if you get stuck (or just want to move on), here's the solution:
+If you build and run this now, things will look the same - if you ran this on web, you'd probably notice the performance is a bit better (or at least more consistent). However, if you move too far away, you'll see the tiles stop getting rendered. Why is that? While I encourage you the reader to do some debugging of this issue, if you get stuck (or just want to move on), here's the solution:
 
 The player object on the game is a value copy and not a pointer to the object. This means that when the player position is updated, that updated value isn't visible in this function - we're getting a copy of the values of the player struct in the game struct, which means the player coordinates are static. This is an easy fix, however. In `game.go`, make the player object in the game struct a pointer _to_ a player
 ```diff
@@ -178,7 +117,7 @@ Then, update the `player.go` to have initPlayer return a pointer _to_ a player:
                 drawableEntity:    initDrawableEntity(g, m, gl, t),
 ```
 
-Now, if you build and run the app again, you'll no longer see the tiles stop rendering.
+Now, if you build and run the app again, you'll no longer see the tiles stop rendering. If you were to add in a `DrawFPS` call and test performance again, you should see a pretty consistent FPS at ~30FPS. This is smooth enough for our purposes, and should lead to a relatively stable experience for the player.
 
 This is where we'll call it as far as performance improvements go. There's likely way more tuning and polishing that could happen, but for now we have a more consistently performant web app and far fewer render calls happening.
 
