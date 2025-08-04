@@ -380,5 +380,187 @@ and in `procgen.go`:
 Now if you run the app, you see monsters! The last thing for us to do in this section it to make them interactable.
 
 ## Adding Melee Actions
+First, we'll want the monsters we're displaying to actually be stable enemies - currently, the player can run through the enemies. You'll remember that we already have a means of checking whether the player can move into a tile. We can update this logic to ensure that also don't move into a square with an enemy. In `entity.go`:
+```diff
+@@ -59,6 +59,13 @@ func (e *Entity) isValidMovementTarget(targetCoords rl.Vector2) bool {
+                return false
+        }
+ 
++       // Validate the target position doesn't have an entity in it
++       for _, otherEntity := range e.game.gameMap.Entities {
++               if rl.Vector2Equals(targetCoords, otherEntity.drawableEntity.mapCoords) {
++                       return false
++               }
++       }
++
+        // Validate the target position is walkable, assuming it's in bounds
+        targetIndex := e.game.gameMap.CoordToIndex(targetCoords)
+        return e.game.gameMap.Tiles[targetIndex].Walkable
+```
+Now that we have a means of tracking an enemy blocking the path, we'll need to process an attack against that enemy instead of moving the player into that space. We'll want to update the `isValidMovementTarget` function to instead return what kind of action we'll want to take. Let's start by adding an enum to represent the actions we could take in `entity.go`:
+```diff
+@@ -6,6 +6,14 @@ import (
+        rl "github.com/gen2brain/raylib-go/raylib"
+ )
+ 
++type EntityAction int
++
++const (
++       Move EntityAction = iota
++       Melee
++       Stand
++)
++
+ type Entity struct {
+        game              *Game
+        viewRadius        int
+```
+
+We've defined an EntityAction type (which is just an alias for an int), and have set up three constants for this type. Move will represent when the player is moving, Melee when the player is attack an entity in the target square, and Stand when the player is doing nothing. With these actions in place, let's update our function and caller to make use of them. Still in `entity.go`:
+```diff
+@@ -1,11 +1,20 @@
+ package main
+ 
+ import (
++       "fmt"
+        "image/color"
+ 
+        rl "github.com/gen2brain/raylib-go/raylib"
+ )
+@@ -48,25 +57,35 @@ func (e *Entity) update() {
+        targetCoords.X += float32(movementDelta.dx)
+        targetCoords.Y += float32(movementDelta.dy)
+ 
+-       if e.isValidMovementTarget(targetCoords) {
++       entityAction := e.getEntityActionForTarget(targetCoords)
++
++       switch entityAction {
++       case Stand:
++               // Do nothing
++       case Move:
+                e.drawableEntity.mapCoords = targetCoords
++       case Melee:
++               fmt.Println("I'm attacking the entity!")
+        }
+ }
+ 
+-func (e *Entity) isValidMovementTarget(targetCoords rl.Vector2) bool {
++func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction {
+        // Validate the target position is in bounds
+        if !e.game.gameMap.InBounds(int(targetCoords.X), int(targetCoords.Y)) {
+-               return false
++               return Stand
+        }
+ 
+        // Validate the target position doesn't have an entity in it
+        for _, otherEntity := range e.game.gameMap.Entities {
+                if rl.Vector2Equals(targetCoords, otherEntity.drawableEntity.mapCoords) {
+-                       return false
++                       return Melee
+                }
+        }
+ 
+        // Validate the target position is walkable, assuming it's in bounds
+        targetIndex := e.game.gameMap.CoordToIndex(targetCoords)
+-       return e.game.gameMap.Tiles[targetIndex].Walkable
++       if e.game.gameMap.Tiles[targetIndex].Walkable {
++               return Move
++       }
++       return Stand
+ }
+```
+
+Here, we've updated the function isValidMovementTarget (now renamed to `getEntityActionForTarget` to return the action based on whether the target is a valid place to move to and if there's an entity there or not. By default, we'll return 'Stand', although with the current implementation we shouldn't hit this branch. If we determine the target is out of bounds, we'll 'stand' since the player can't move and can't attack the target (at least for now). If there's an entity in the spot, we'll instead attack the entity. Otherwise, the space is clear and we can move in to it! We then take the decision from this function, and process the update accordingly. Stand is a no-op, Move does what we were doing before (updating the entity's coordinates) and for now Melee will emit a printed message saying we're attacking the target - nothing else will happen to the target in this part.
+
+The final part here will be to allow for enemy turns - we won't do anything besides print a message here, but we'll eventually let the enemies do the same actions that the player can. Let's add that stub in right now to `game.go`:
+```diff
+@@ -1,6 +1,8 @@
+ package main
+ 
+ import (
++       "fmt"
++
+        rl "github.com/gen2brain/raylib-go/raylib"
+        fov "github.com/norendren/go-fov/fov"
+ )
+@@ -64,6 +66,11 @@ func (g *Game) update() {
+        // Update the player
+        g.player.update()
+ 
++       // Update the enemies
++       for i := range g.gameMap.Entities {
++               fmt.Printf("Entity %d is contemplating its turn\n", i)
++       }
++
+        // Update the FOV
+        g.FOVCalc.Compute(g.gameMap, int(g.player.drawableEntity.mapCoords.X), int(g.player.drawableEntity.mapCoords.Y), g.player.viewRadius)
+```
+
+If you run this now, you'll see that the enemies are 'contemplating' their turns - but they're doing it _a lot_. If we were to allow them to move, they'd be halfway across the map before the player did anything! What we want instead is for the enemies to move only after the player has pressed a button - simulating our 'turn-based' setup. One way we could go about doing this is by using a bool to indicate if the player pressed something. However, we'll eventually have other rules for button presses (pressing a button in a menu shouldn't trigger enemy movement, for example) and different states our game will be in. So, we'll keep track of the current state of the game, and use that to determine if something can be done.
+
+Let's add another enum, representing GameState, to `game.go`, and use that to determine when we want the enemies to go; we start waiting for the player to provide input, and then we update to playing only _after_ the player has played. Then, once we process the updates, we go back to waiting for player input:
+```diff
+@@ -16,6 +16,13 @@ var roomMinSize int = 6
+ var maxRooms int = 30
+ var maxMonstersPerRoom = 2
+ 
++type GameState int
++
++const (
++       WaitingForInput GameState = iota
++       Playing
++)
++
+ type Game struct {
+        spritesheet                rl.Texture2D
+        player                     *Entity
+@@ -23,12 +30,14 @@ type Game struct {
+        gameMap                    *GameMap
+        camera                     rl.Camera2D
+        FOVCalc                    *fov.View
++       state                      GameState
+ }
+ 
+ func initGame() Game {
+        game := Game{
+                playerInputCooldownCounter: PLAYER_INPUT_COOLDOWN,
+                spritesheet:                rl.LoadTexture("assets/16x16-RogueYun-AgmEdit.png"),
++               state:                      WaitingForInput,
+        }
+        game.player = initEntity(&game, rl.Vector2{X: 25, Y: 20}, PlayerGlyph, rl.White)
+        // This function assigns the new dungeon to the game map
+@@ -67,8 +76,10 @@ func (g *Game) update() {
+        g.player.update()
+ 
+        // Update the enemies
+-       for i := range g.gameMap.Entities {
+-               fmt.Printf("Entity %d is contemplating its turn\n", i)
++       if g.state == Playing {
++               for i := range g.gameMap.Entities {
++                       fmt.Printf("Entity %d is contemplating its turn\n", i)
++               }
+        }
+ 
+        // Update the FOV
+@@ -79,6 +90,9 @@ func (g *Game) update() {
+ 
+        // Update the cooldown timer
+        g.playerInputCooldownCounter = max(0, g.playerInputCooldownCounter-1)
++
++       // Set the state to WaitingForInput to give player control
++       g.state = WaitingForInput
+ }
+ 
+ func (g *Game) handleInput() {
+@@ -88,6 +102,7 @@ func (g *Game) handleInput() {
+                        if rl.IsKeyDown(key) {
+                                g.player.movementActionSet[action] = true
+                                processedKey = true
++                               g.state = Playing
+                        }
+                }
+```
+Now, you'll still see the enemies contemplating when you build and run the app, but they will only contemplate once per player turn!
 
 ## Wrapping Up
+At this point, we have the player moving around and interacting with enemies in a limited fashion, and we have the groundwork laid for processing enemy movement and attacks using the same framework we use for the player. In the next section, we'll leverage this to start dealing (and taking) some damage!
