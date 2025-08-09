@@ -101,42 +101,62 @@ Now, we have the stats we need for all of our entities initialized from a common
 ## Making Monsters Move
 Next, we need to add the ability for our monsters to move. We already have the basic movement set concept for our entity, so the question now is how to fill that movement set with actions the monsters will take. To accomplish this, we're going to add another concept - a component that will fill up the movement action set for our update function. In the libtcod tutorial, this is an 'AI' component - however, we can generalize this further to also include planning the actions for a player based on inputs. So instead of calling this AI, we'll call this a Planner. Let's create a new file called `planner.go`. In it, we're going to define what's known in Go as an 'Interface' - essentially, a collection of functions that define a contract for a type of object. If any structure implements all of the functions of an interface, then anything _calling_ the interface can operate with the object. 
 
-So, we'll want an interface with a single function, that will take in an entity and return an action for them to take - this will allow different entities to have their own plans for how to proceed, even differing between entities of the same type! We can then start implementing types of planners. The first will be the Player planner, which will execute the update logic we have today. The second will be a HostileEnemy planner; eventually, this planner will move the enemy closer to the player and attack if necessary, but initially it will return a Stand action and print out a message:
+So, we'll want an interface with a single function, that will take in an entity and return an action for them to take - this will allow different entities to have their own plans for how to proceed, even differing between entities of the same type! We can then start implementing types of planners. The first will be the Player planner, which will execute the update logic we have today. The second will be a HostileEnemy planner; eventually, this planner will move the enemy closer to the player and attack if necessary, but initially it will return a Stand action:
 ```
 package main
 
 import (
-	"fmt"
+	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 type Planner interface {
-	planMovementActionSet(e *Entity) map[MovementAction]bool
+	planNextAction(e *Entity) EntityAction
 }
 
 type PlayerPlanner struct {
 }
 
-func (p PlayerPlanner) planMovementActionSet(e *Entity) map[MovementAction]bool {
-	actionSet := map[MovementAction]bool{}
+func (p PlayerPlanner) planNextAction(e *Entity) EntityAction {
+	// Generate the movement action set
+	movementActionSet := map[MovementAction]bool{}
+	var movementDelta MovementDelta
 
 	for k, v := range e.movementActionSet {
-		actionSet[k] = v
+		movementActionSet[k] = v
 		delete(e.movementActionSet, k)
 	}
 
-	return actionSet
+	// Process movements from each movement action
+	for movement := range movementActionSet {
+		tempMovementDelta := MOVEMENT_DELTAS[movement]
+		movementDelta.dx += tempMovementDelta.dx
+		movementDelta.dy += tempMovementDelta.dy
+	}
+
+	// Clamp the movement deltas to ensure we don't process to big a step
+	movementDelta.dx = int(rl.Clamp(float32(movementDelta.dx), -1, 1))
+	movementDelta.dy = int(rl.Clamp(float32(movementDelta.dy), -1, 1))
+
+	// Find the target coordinates
+	targetCoords := e.drawableEntity.mapCoords
+
+	// Lower the cost, as the entity might be moving from this spot
+	currentCell := e.game.pathGrid.Get(int(targetCoords.X), int(targetCoords.Y))
+	if currentCell.Cost >= 6 {
+		currentCell.Cost -= 5
+	}
+	targetCoords.X += float32(movementDelta.dx)
+	targetCoords.Y += float32(movementDelta.dy)
+
+	return e.getEntityActionForTarget(targetCoords)
 }
 
 type HostileEnemyPlanner struct {
 }
 
-func (h HostileEnemyPlanner) planMovementActionSet(e *Entity) map[MovementAction]bool {
-	actionSet := map[MovementAction]bool{}
-	actionSet[MovementAction(Stand)] = true
-	fmt.Println("Contemplating actions")
-	return actionSet
+func (h HostileEnemyPlanner) planNextAction(e *Entity) EntityAction {
+	return Stand
 }
-
 ```
 
 We then want to incorporate these planners into our update function for every entity. In `entity.go`:
@@ -185,26 +205,137 @@ We then want to incorporate these planners into our update function for every en
                 drawableEntity:    initDrawableEntity(g, m, gl, t),
                 movementActionSet: map[MovementAction]bool{},
                 maxHP:             mh,
-@@ -63,16 +66,14 @@ func (e *Entity) render() {
+@@ -66,32 +66,7 @@ func (e *Entity) render() {
  }
  
  func (e *Entity) update() {
-+       movementActionSet := e.planner.planMovementActionSet(e)
-        var movementDelta MovementDelta
- 
-        // Process movements from each movement action
--       for movement := range e.movementActionSet {
-+       for movement := range movementActionSet {
-                tempMovementDelta := MOVEMENT_DELTAS[movement]
-                movementDelta.dx += tempMovementDelta.dx
-                movementDelta.dy += tempMovementDelta.dy
+-       movementActionSet := e.planner.planMovementActionSet(e)
+-       var movementDelta MovementDelta
 -
--               // Clear the movement from the action set
--               delete(e.movementActionSet, movement)
+-       // Process movements from each movement action
+-       for movement := range movementActionSet {
+-               tempMovementDelta := MOVEMENT_DELTAS[movement]
+-               movementDelta.dx += tempMovementDelta.dx
+-               movementDelta.dy += tempMovementDelta.dy
+-       }
+-
+-       // Clamp the movement deltas to ensure we don't process to big a step
+-       movementDelta.dx = int(rl.Clamp(float32(movementDelta.dx), -1, 1))
+-       movementDelta.dy = int(rl.Clamp(float32(movementDelta.dy), -1, 1))
+-
+-       // Find the target coordinates
+-       targetCoords := e.drawableEntity.mapCoords
+-       targetCoords.X += float32(movementDelta.dx)
+-       targetCoords.Y += float32(movementDelta.dy)
+-
+-       entityAction := e.getEntityActionForTarget(targetCoords)
++       entityAction := e.planner.planNextAction(e)
+ 
+        switch entityAction {
+        case Stand:
+```
+
+This is going to introduce a slight issue, however - without the target coordinates present in the update function, when we process the Move action we'll have an issue. We'll also have a problem when we eventually leverage the melee attack, as there's some logic we'll want to hang off that. At this point, it probably doesn't make sense for the entity actions to just be an enum, so lets make these actions implementations of an interface that we can use. In `entity.go`, let's add the following:
+```diff
+@@ -7,13 +7,41 @@ import (
+        rl "github.com/gen2brain/raylib-go/raylib"
+ )
+ 
+-type EntityAction int
++type EntityAction interface {
++       performAction(e *Entity)
++}
++
++type MoveAction struct {
++       targetCoords rl.Vector2
++}
++
++func NewMoveAction(target rl.Vector2) MoveAction {
++       return MoveAction{targetCoords: target}
++}
+ 
+-const (
++func (m *MoveAction) performAction(e *Entity) {
++       e.drawableEntity.mapCoords = m.targetCoords
++}
++
++type StandAction struct{}
++
++func (s *StandAction) performAction(e *Entity) {
++       // Do nothing
++}
++
++type MeleeAction struct {
++       targetCoords rl.Vector2
++}
++
++func (m *MeleeAction) performAction(e *Entity) {
++       fmt.Printf("I'm attacking the entity at %f, %f\n", m.targetCoords.X, m.targetCoords.Y)
++}
++
++/*const (
+        Move EntityAction = iota
+        Melee
+        Stand
+-)
++)*/
+ 
+ type EntityTemplate struct {
+        viewRadius int
+@@ -67,15 +95,7 @@ func (e *Entity) render() {
+ 
+ func (e *Entity) update() {
+        entityAction := e.planner.planNextAction(e)
+-
+-       switch entityAction {
+-       case Stand:
+-               // Do nothing
+-       case Move:
+-               e.drawableEntity.mapCoords = targetCoords
+-       case Melee:
+-               fmt.Println("I'm attacking the entity!")
+-       }
++       entityAction.performAction(e)
+@@ -88,20 +108,20 @@ func (e *Entity) update() {
+ func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction {
+        // Validate the target position is in bounds
+        if !e.game.gameMap.InBounds(int(targetCoords.X), int(targetCoords.Y)) {
+-               return Stand
++               return &StandAction{}
         }
  
-        // Clamp the movement deltas to ensure we don't process to big a step
+        // Validate the target position doesn't have an entity in it
+        for _, otherEntity := range e.game.gameMap.Entities {
+                if rl.Vector2Equals(targetCoords, otherEntity.drawableEntity.mapCoords) {
+-                       return Melee
++                       return &MeleeAction{targetCoords: targetCoords}
+                }
+        }
+ 
+        // Validate the target position is walkable, assuming it's in bounds
+        targetIndex := e.game.gameMap.CoordToIndex(targetCoords)
+        if e.game.gameMap.Tiles[targetIndex].Walkable {
+-               return Move
++               return &MoveAction{targetCoords: targetCoords}
+        }
+-       return Stand
++       return &StandAction{}
+ }
 ```
+
+Here, we've defined a new EntityAction interface - anything that implements the performAction function will be considered an EntityAction. For stand actions, there's nothing to do (for now), so it's a no-op. For moves and melee actions, the structs contain target coordinates - remember, in Go an interface is a collection of functions. Structs are not required to have the same data fields, so stand, move, and melee actions are all considered EntityActions, even if stand has a different set of data from move and melee. For move, we update the entity's target location, and for melee we currently print out where we're attacking.
+
+We also will need to update `planner.go` to return the right struct:
+```diff
+@@ -45,5 +45,5 @@ type HostileEnemyPlanner struct {
+ }
+ 
+ func (h HostileEnemyPlanner) planNextAction(e *Entity) EntityAction {
+-       return Stand
++       return &StandAction{}
+ }
+```
+
 
 Also, don't forget that we aren't actually calling update on the enemies right now. So in `game.go`:
 ```diff
