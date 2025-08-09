@@ -392,24 +392,27 @@ With the package and instance in our game, let's start initializing the grid - w
         "slices"
  
         rl "github.com/gen2brain/raylib-go/raylib"
-+       "github.com/solarlune/paths"
++       paths "github.com/solarlune/paths"
  )
  
  type RectangularRoom struct {
-@@ -113,5 +114,21 @@ func GenerateDungeon(g *Game, maxRooms int, maxMonsters int, roomMaxSize int, ro
+@@ -113,5 +114,24 @@ func GenerateDungeon(g *Game, maxRooms int, maxMonsters int, roomMaxSize int, ro
  
         }
  
 +       // Initialize pathing grid
-+       pathArray := [][]rune{}
++       pathArray := make([][]rune, mapHeight)
++       for i := range pathArray {
++               pathArray[i] = make([]rune, mapWidth)
++       }
 +
 +       for x := range mapWidth {
 +               for y := range mapHeight {
 +                       tileIndex := gMap.CoordToIndex(rl.Vector2{X: float32(x), Y: float32(y)})
 +                       if gMap.Tiles[tileIndex].Walkable {
-+                               pathArray[x][y] = '.'
++                               pathArray[y][x] = '.'
 +                       } else {
-+                               pathArray[x][y] = '#'
++                               pathArray[y][x] = '#'
 +                       }
 +               }
 +       }
@@ -420,41 +423,385 @@ With the package and instance in our game, let's start initializing the grid - w
  }
 ```
 
-Now that we have the grid initialized with walkable/non-walkable spaces, we want to update the cost of spaces when an enemy enters (and lower the cost when an enemy leaves). We can do this in the update function of `entity.go`:
+This initializes a 2D slice called pathSlice, and populates the values of the slice with either'.' for walkable tiles, or '#' for walls. We then make a grid from this slice, and align the 'walkable' notion with the '.' characters. Now that we have the grid initialized with walkable/non-walkable spaces, we want to update the cost of spaces when an enemy enters (and lower the cost when an enemy leaves). In order to do this, we'll first want to differentiate the player entity from other entities - we don't (right now) want to change the cost of a square based on enemy location.
+
+In `entity.go`, add the following:
 ```diff
-@@ -82,6 +82,12 @@ func (e *Entity) update() {
+@@ -73,6 +73,7 @@ type Entity struct {
+        currentHP         int
+        defense           int
+        power             int
++       isPlayer          bool
+ }
  
-        // Find the target coordinates
-        targetCoords := e.drawableEntity.mapCoords
-+
-+       // Lower the cost, as the entity might be moving from this spot
-+       currentCell := e.game.pathGrid.Get(int(targetCoords.X), int(targetCoords.Y))
-+       if currentCell.Cost >= 6 {
-+               currentCell.Cost -= 5
-+       }
-        targetCoords.X += float32(movementDelta.dx)
-        targetCoords.Y += float32(movementDelta.dy)
- 
-@@ -95,6 +101,13 @@ func (e *Entity) update() {
-        case Melee:
-                fmt.Println("I'm attacking the entity!")
+ func initEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA, pl Planner, vr int, mh int, d int, p int) *Entity {
+@@ -86,6 +87,7 @@ func initEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA, pl Planner, vr in
+                currentHP:         mh,
+                defense:           d,
+                power:             p,
++               isPlayer:          false,
         }
+ }
+```
+
+Then, when we create the player entity, we can update this field. In `game.go`:
+```diff
+@@ -40,6 +40,7 @@ func initGame() Game {
+                state:                      WaitingForInput,
+        }
+        game.player = Player.Spawn(&game, rl.Vector2{X: 25, Y: 20})
++       game.player.isPlayer = true
+        // This function assigns the new dungeon to the game map
+        GenerateDungeon(&game, maxRooms, maxMonstersPerRoom, roomMaxSize, roomMinSize, GridWidth, GridHeight)
+        game.camera = rl.Camera2D{
+```
+
+Now, we can update the movement action to change path cost only when the entity is not a player. In `entity.go`:
+```diff
+@@ -20,6 +20,15 @@ func NewMoveAction(target rl.Vector2) MoveAction {
+ }
+ 
+ func (m *MoveAction) performAction(e *Entity) {
++       if !e.isPlayer {
++               entityCell := e.game.pathGrid.Get(int(e.drawableEntity.mapCoords.X), int(e.drawableEntity.mapCoords.Y))
++               if entityCell.Cost >= 6 {
++                       entityCell.Cost -= 5
++               }
 +
-+       // Raise the cost of the cell the entity is currently on, assuming it's not the player
-+       playerCoords := e.game.player.drawableEntity.mapCoords
-+       entityCoords := e.drawableEntity.mapCoords
-+       if !rl.Vector2Equals(playerCoords, entityCoords) {
-+               e.game.pathGrid.Get(int(entityCoords.X), int(entityCoords.Y)).Cost += 5
++               targetCell := e.game.pathGrid.Get(int(m.targetCoords.X), int(m.targetCoords.Y))
++               targetCell.Cost += 5
 +       }
+        e.drawableEntity.mapCoords = m.targetCoords
+ }
+ 
+@@ -37,12 +46,6 @@ func (m *MeleeAction) performAction(e *Entity) {
+        fmt.Printf("I'm attacking the entity at %f, %f\n", m.targetCoords.X, m.targetCoords.Y)
+ }
+ 
+-/*const (
+-       Move EntityAction = iota
+-       Melee
+-       Stand
+-)*/
+-
+ type EntityTemplate struct {
+        viewRadius int
+        glyph      Glyph
+```
+
+This lowers the cost (ensuring we don't go below a baseline of 1) when an enemy is moving off of a cell, and then increases the cost of an enemy when they move onto a cell. The last part here is to update the HostileEnemy planner to actually move the entities! In `planner.go`:
+```diff
+@@ -45,5 +45,15 @@ type HostileEnemyPlanner struct {
+ }
+ 
+ func (h HostileEnemyPlanner) planNextAction(e *Entity) EntityAction {
+-       return &StandAction{}
++       playerCoords := e.game.player.drawableEntity.mapCoords
++       playerCell := e.game.pathGrid.Get(int(playerCoords.X), int(playerCoords.Y))
++       entityCoords := e.drawableEntity.mapCoords
++       entityCell := e.game.pathGrid.Get(int(entityCoords.X), int(entityCoords.Y))
++
++       path := e.game.pathGrid.GetPathFromCells(entityCell, playerCell, true, false)
++       nextStep := path.Next()
++
++       nextAction := e.getEntityActionForTarget(rl.Vector2{X: float32(nextStep.X), Y: float32(nextStep.Y)})
++
++       return nextAction
+ }
+```
+
+If you build this now, you'll still see the entities standing. That's because the drawableEntity update isn't being persisted, since the entity reference isn't a pointer (it's a value). This is an easy fix - in `drawable_entity.go`:
+```diff
+@@ -16,8 +16,8 @@ type DrawableEntity struct {
+        tint      color.RGBA
+ }
+ 
+-func initDrawableEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA) DrawableEntity {
+-       return DrawableEntity{
++func initDrawableEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA) *DrawableEntity {
++       return &DrawableEntity{
+                game:      g,
+                mapCoords: m,
+                glyph:     gl,
+```
+
+and in `entity.go`:
+```diff
+@@ -70,7 +70,7 @@ type Entity struct {
+        game              *Game
+        viewRadius        int
+        planner           Planner
+-       drawableEntity    DrawableEntity
++       drawableEntity    *DrawableEntity
+        movementActionSet map[MovementAction]bool
+        maxHP             int
+        currentHP         int
+```
+
+Now if you build and run, you'll see the monsters moving! However, you're likely to encounter an interesting bug. If you as the player move into a square that the monster is also likely to move in to, you'll both end up on the same square. Taking a step back, this happens because our sequence of events is:
+1. Player updates, looking at the target square - right now, this square is empty
+2. Monster updates, looking for the closest move to get to the player - this is the square the player is _currently_ in
+
+Our movement action just updates the coordinates, so by the time we're processing an action we're moving regardless. The way we determine if we want to move is for `getEntityActionForTarget`. Here, we're looping through the other entities in the game map via the Entities list. However, this list doesn't include the Player, as we're treating it as a special entity with different controls. So, we need only to account for the player position as well when cacluating the next move. In `entity.go`:
+```diff
+@@ -116,6 +116,11 @@ func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction
+                }
+        }
+ 
++       // Validate the target position isn't the player (relevant for non-player entities)
++       if rl.Vector2Equals(targetCoords, e.game.player.drawableEntity.mapCoords) {
++               return &MeleeAction{targetCoords: targetCoords}
++       }
++
+        // Validate the target position is walkable, assuming it's in bounds
+        targetIndex := e.game.gameMap.CoordToIndex(targetCoords)
+        if e.game.gameMap.Tiles[targetIndex].Walkable {
+```
+
+Now if you run the game, you should see that enemies will not move into the square the player currently occupies, and instead will try to attack the player.
+
+In testing this, two bugs jumped out:
+1. In a hallway, when the player moves diagonally, the enemy freezes
+2. We're constantly seeing attack notifications
+
+Let's start by fixing a bug we've introduced in determining the actions being planned. If the entity we're getting the action for is the player, we're now targeting ourselves with a melee action. The player's coordinates should only matter if the entity we're planning for is _not_ the player. In `entity.go`:
+```diff
+@@ -117,7 +117,7 @@ func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction
+        }
+ 
+        // Validate the target position isn't the player (relevant for non-player entities)
+-       if rl.Vector2Equals(targetCoords, e.game.player.drawableEntity.mapCoords) {
++       if !e.isPlayer && rl.Vector2Equals(targetCoords, e.game.player.drawableEntity.mapCoords) {
+                return &MeleeAction{targetCoords: targetCoords}
+        }
+```
+
+This should get the message log to quiet down. Now, for the 'frozen enemies' bug. In order to make it easier to observe and confirm that enemies are truly 'stuck', it would help to be able to stand in one spot and pass turns so that enemies can move. Let's add a 'wait turn' button ('.' or keypad 5) by updating `action_enums.go`:
+```diff
+@@ -18,40 +18,44 @@ const (
+        MOVE_SE
+        MOVE_E
+        MOVE_NE
++       MOVE_STAND
+ )
+ 
+ // Maps the input keys to the movement actions they should correspond to
+ var MOVEMENT_KEYS map[int32]MovementAction = map[int32]MovementAction{
+-       rl.KeyLeft:  MOVE_W,
+-       rl.KeyKp4:   MOVE_W,
+-       rl.KeyH:     MOVE_W,
+-       rl.KeyRight: MOVE_E,
+-       rl.KeyKp6:   MOVE_E,
+-       rl.KeyL:     MOVE_E,
+-       rl.KeyUp:    MOVE_N,
+-       rl.KeyKp8:   MOVE_N,
+-       rl.KeyK:     MOVE_N,
+-       rl.KeyDown:  MOVE_S,
+-       rl.KeyKp2:   MOVE_S,
+-       rl.KeyJ:     MOVE_S,
+-       rl.KeyY:     MOVE_NW,
+-       rl.KeyKp7:   MOVE_NW,
+-       rl.KeyU:     MOVE_NE,
+-       rl.KeyKp9:   MOVE_NE,
+-       rl.KeyB:     MOVE_SW,
+-       rl.KeyKp1:   MOVE_SW,
+-       rl.KeyN:     MOVE_SE,
+-       rl.KeyKp3:   MOVE_SE,
++       rl.KeyLeft:   MOVE_W,
++       rl.KeyKp4:    MOVE_W,
++       rl.KeyH:      MOVE_W,
++       rl.KeyRight:  MOVE_E,
++       rl.KeyKp6:    MOVE_E,
++       rl.KeyL:      MOVE_E,
++       rl.KeyUp:     MOVE_N,
++       rl.KeyKp8:    MOVE_N,
++       rl.KeyK:      MOVE_N,
++       rl.KeyDown:   MOVE_S,
++       rl.KeyKp2:    MOVE_S,
++       rl.KeyJ:      MOVE_S,
++       rl.KeyY:      MOVE_NW,
++       rl.KeyKp7:    MOVE_NW,
++       rl.KeyU:      MOVE_NE,
++       rl.KeyKp9:    MOVE_NE,
++       rl.KeyB:      MOVE_SW,
++       rl.KeyKp1:    MOVE_SW,
++       rl.KeyN:      MOVE_SE,
++       rl.KeyKp3:    MOVE_SE,
++       rl.KeyKp5:    MOVE_STAND,
++       rl.KeyPeriod: MOVE_STAND,
+ }
+ 
+ // Maps the movement actions to the movement delta on the game grid
+ var MOVEMENT_DELTAS map[MovementAction]MovementDelta = map[MovementAction]MovementDelta{
+-       MOVE_N:  {dx: 0, dy: -1},
+-       MOVE_NW: {dx: -1, dy: -1},
+-       MOVE_W:  {dx: -1, dy: 0},
+-       MOVE_SW: {dx: -1, dy: 1},
+-       MOVE_S:  {dx: 0, dy: 1},
+-       MOVE_SE: {dx: 1, dy: 1},
+-       MOVE_E:  {dx: 1, dy: 0},
+-       MOVE_NE: {dx: 1, dy: -1},
++       MOVE_N:     {dx: 0, dy: -1},
++       MOVE_NW:    {dx: -1, dy: -1},
++       MOVE_W:     {dx: -1, dy: 0},
++       MOVE_SW:    {dx: -1, dy: 1},
++       MOVE_S:     {dx: 0, dy: 1},
++       MOVE_SE:    {dx: 1, dy: 1},
++       MOVE_E:     {dx: 1, dy: 0},
++       MOVE_NE:    {dx: 1, dy: -1},
++       MOVE_STAND: {dx: 0, dy: 0},
+ }
+```
+
+With this supported, we can see that the enemy truly doesn't move until the player is directly in line. If you were to print out the cells the enemies are attempting to move to, you'd notice that they keep trying to move to '#' cells, but that those cells are considered walkable. This is because by default cells are considered walkable, so we need to update the wall cells to _not_ be walkable. In `procgen.go`:
+```diff
+@@ -131,7 +131,7 @@ func GenerateDungeon(g *Game, maxRooms int, maxMonsters int, roomMaxSize int, ro
+                }
+        }
+        g.pathGrid = paths.NewGridFromRuneArrays(pathSlice, BASE_SPRITE_WIDTH, BASE_SPRITE_HEIGHT)
+-       g.pathGrid.SetWalkable('.', true)
++       g.pathGrid.SetWalkable('#', false)
+ 
+        return gMap
+ }
+```
+
+Also, we currently do not allow enemies to move diagonally through walls - in `planner.go`:
+```diff
+@@ -50,7 +50,7 @@ func (h HostileEnemyPlanner) planNextAction(e *Entity) EntityAction {
+        entityCoords := e.drawableEntity.mapCoords
+        entityCell := e.game.pathGrid.Get(int(entityCoords.X), int(entityCoords.Y))
+ 
+-       path := e.game.pathGrid.GetPathFromCells(entityCell, playerCell, true, false)
++       path := e.game.pathGrid.GetPathFromCells(entityCell, playerCell, true, true)
+        nextStep := path.Next()
+ 
+        nextAction := e.getEntityActionForTarget(rl.Vector2{X: float32(nextStep.X), Y: float32(nextStep.Y)})
+```
+Now if you run the game, the enemies no longer freeze in hallways. However, you'll also likely notice that a bunch of enemies converge on you quickly - that's because we currently _always_ have the enemies updating, and they're _always_ moving towards the player. Since all enemies have a view radius, we only want them updating their hostile enemy planner if the player is visible. However, our FOV calc is per game right now, and centered on the player. Each entity should have their own FOV calc, and make decisions based on their current viewpoints. Let's start by adding the FOV to the entities and replacing the game-level FOV with the player-level FOV. In `entity.go`, we add the FOV calc initialization and updates:
+
+
+```diff
+@@ -5,6 +5,7 @@ import (
+        "image/color"
+ 
+        rl "github.com/gen2brain/raylib-go/raylib"
++       fov "github.com/norendren/go-fov/fov"
+ )
+ 
+ type EntityAction interface {
+@@ -77,6 +78,7 @@ type Entity struct {
+        defense           int
+        power             int
+        isPlayer          bool
++       FOVCalc           *fov.View
+ }
+ 
+ func initEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA, pl Planner, vr int, mh int, d int, p int) *Entity {
+@@ -91,6 +93,7 @@ func initEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA, pl Planner, vr in
+                defense:           d,
+                power:             p,
+                isPlayer:          false,
++               FOVCalc:           fov.New(),
+        }
+ }
+ 
+@@ -101,6 +104,9 @@ func (e *Entity) render() {
+ func (e *Entity) update() {
+        entityAction := e.planner.planNextAction(e)
+        entityAction.performAction(e)
++
++       // Update the FOV
++       e.FOVCalc.Compute(e.game.gameMap, int(e.drawableEntity.mapCoords.X), int(e.drawableEntity.mapCoords.Y), e.viewRadius)
  }
  
  func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction {
 ```
 
-While this might not be the most optimal way to handle this, we're lowering the cost of a cell when an entity moves off of it, assuming that the final cost would be no lower than the baseline cost of '1'. Then, when an entity moves _onto_ a cell, we raise the cost of that cell. The reason we check the player coords is to ensure we aren't raising the cost of the cell the player is on; if that cell cost too much it potentially would cause issues with enemies circling around the cell instead of going for the cell when they should be attacking the player.
+Now, in `game.go`, let's update everything to use the player FOV instead of the 'game' FOV:
+```diff
+@@ -2,7 +2,6 @@ package main
+ 
+ import (
+        rl "github.com/gen2brain/raylib-go/raylib"
+-       fov "github.com/norendren/go-fov/fov"
+        paths "github.com/solarlune/paths"
+ )
+ 
+@@ -29,7 +28,6 @@ type Game struct {
+        gameMap                    *GameMap
+        pathGrid                   *paths.Grid
+        camera                     rl.Camera2D
+-       FOVCalc                    *fov.View
+        state                      GameState
+ }
+ 
+@@ -49,7 +47,6 @@ func initGame() Game {
+                Rotation: 0,
+                Zoom:     cameraZoom,
+        }
+-       game.FOVCalc = fov.New()
+        return game
+ }
+ 
+@@ -63,7 +60,7 @@ func (g *Game) render() {
+        rl.BeginMode2D(g.camera)
+        g.gameMap.render()
+        for _, e := range g.gameMap.Entities {
+-               if g.FOVCalc.IsVisible(int(e.drawableEntity.mapCoords.X), int(e.drawableEntity.mapCoords.Y)) {
++               if g.player.FOVCalc.IsVisible(int(e.drawableEntity.mapCoords.X), int(e.drawableEntity.mapCoords.Y)) {
+                        e.render()
+                }
+        }
+@@ -79,13 +76,11 @@ func (g *Game) update() {
+        // Update the enemies
+        if g.state == Playing {
+                for _, e := range g.gameMap.Entities {
++
+                        e.update()
+                }
+        }
+ 
+-       // Update the FOV
+-       g.FOVCalc.Compute(g.gameMap, int(g.player.drawableEntity.mapCoords.X), int(g.player.drawableEntity.mapCoords.Y), g.player.viewRadius)
+-
+        // Update the camera
+        g.camera.Target = g.getCameraTarget()
+```
 
-The last piece here is to use this pathing grid to plan the next step for entities. In order to make this a little easier, we'll want to know if an entity is a player or not. Let's quickly add a flag to entities to indicate if it is the player or not
+and in `game_map.go`:
+```diff
+@@ -83,7 +83,7 @@ func (g *GameMap) render() {
+                mapCoords := g.IndexToCoord(index)
+ 
+                if math.Abs(float64(playerCoords.X-mapCoords.X)) <= viewportWidthBuffer && math.Abs(float64(playerCoords.Y-mapCoords.Y)) <= viewportHeightBuffer {
+-                       if g.game.FOVCalc.IsVisible(int(mapCoords.X), int(mapCoords.Y)) {
++                       if g.game.player.FOVCalc.IsVisible(int(mapCoords.X), int(mapCoords.Y)) {
+                                RenderTileBasedGraphic(g.game, tile.LightGraphic.TileGlyph, mapCoords, tile.LightGraphic.FGColor)
+                                g.ExploredTiles[index] = true
+                        } else if g.ExploredTiles[index] {
+```
+
+Build and run this, and we should see similar behavior to before. You can confirm this by holding down the stand button - you should see more and more monsters find you over time.
+
+Now, we can update the planning loop for monsters to only move when the player is visible - we may want monsters that can 'sense' the player in the future or update in other ways when the player is not visible, so we'll put this update in `planner.go`:
+```diff
+@@ -47,6 +47,10 @@ type HostileEnemyPlanner struct {
+ func (h HostileEnemyPlanner) planNextAction(e *Entity) EntityAction {
+        playerCoords := e.game.player.drawableEntity.mapCoords
+        playerCell := e.game.pathGrid.Get(int(playerCoords.X), int(playerCoords.Y))
++
++       if !e.FOVCalc.IsVisible(int(playerCoords.X), int(playerCoords.Y)) {
++               return &StandAction{}
++       }
+        entityCoords := e.drawableEntity.mapCoords
+        entityCell := e.game.pathGrid.Get(int(entityCoords.X), int(entityCoords.Y))
+```
+
+Now, if you stand still, only enemies that can see you will come towards you. Extra cool, since Trolls have a shorter view distance, you should be able to encounter a troll in your visibility without it noticing you! You can imagine incorporating stealth mechanics of some kind to 'sneak' around near-sighted enemies, or possibly fold in a sound or scent component to determine 'visibility' with other senses, all using a similar workflow to sight! But we'll leave that for now, as we finally have enemies that move, use sight, and can plan a path to the player.
+
 ## Implementing Damage Dealing
+I know the previous section was a lot to handle, but it laid a pretty meaty foundation and we're almost done with this chapter!
 
 ## Handling Entity Death
 
