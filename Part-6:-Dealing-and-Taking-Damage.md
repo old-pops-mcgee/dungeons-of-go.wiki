@@ -801,8 +801,393 @@ Now, we can update the planning loop for monsters to only move when the player i
 Now, if you stand still, only enemies that can see you will come towards you. Extra cool, since Trolls have a shorter view distance, you should be able to encounter a troll in your visibility without it noticing you! You can imagine incorporating stealth mechanics of some kind to 'sneak' around near-sighted enemies, or possibly fold in a sound or scent component to determine 'visibility' with other senses, all using a similar workflow to sight! But we'll leave that for now, as we finally have enemies that move, use sight, and can plan a path to the player.
 
 ## Implementing Damage Dealing
-I know the previous section was a lot to handle, but it laid a pretty meaty foundation and we're almost done with this chapter!
+I know the previous section was a lot to handle, but it laid a pretty meaty foundation and we're almost done with this chapter! In order to deal damage to entities, we'll want to know who is being targeted when a melee action occurs. In `entity.go`, let's make the following change:
+```diff
+@@ -3,6 +3,7 @@ package main
+ import (
+        "fmt"
+        "image/color"
++       "math"
+ 
+        rl "github.com/gen2brain/raylib-go/raylib"
+        fov "github.com/norendren/go-fov/fov"
+@@ -40,11 +41,13 @@ func (s *StandAction) performAction(e *Entity) {
+ }
+ 
+ type MeleeAction struct {
+-       targetCoords rl.Vector2
++       targetEntity *Entity
+ }
+ 
+ func (m *MeleeAction) performAction(e *Entity) {
+-       fmt.Printf("I'm attacking the entity at %f, %f\n", m.targetCoords.X, m.targetCoords.Y)
++       damage := int(math.Max(0, float64(e.power-m.targetEntity.defense)))
++       m.targetEntity.currentHP -= damage
++       fmt.Printf("Entity attacked for %d damage\n", damage)
+ }
+ 
+ type EntityTemplate struct {
+@@ -118,13 +121,13 @@ func (e *Entity) getEntityActionForTarget(targetCoords rl.Vector2) EntityAction
+        // Validate the target position doesn't have an entity in it
+        for _, otherEntity := range e.game.gameMap.Entities {
+                if rl.Vector2Equals(targetCoords, otherEntity.drawableEntity.mapCoords) {
+-                       return &MeleeAction{targetCoords: targetCoords}
++                       return &MeleeAction{targetEntity: &otherEntity}
+                }
+        }
+ 
+        // Validate the target position isn't the player (relevant for non-player entities)
+        if !e.isPlayer && rl.Vector2Equals(targetCoords, e.game.player.drawableEntity.mapCoords) {
+-               return &MeleeAction{targetCoords: targetCoords}
++               return &MeleeAction{targetEntity: e.game.player}
+        }
+ 
+        // Validate the target position is walkable, assuming it's in bounds
+```
+
+With this change, we're targeting an entity and not coordinates on a melee action. This makes it much easier for us to quickly manipulate the target's health - using the libtcod tutorial as a guide, we're making our damage amount a simple calculation: the power of the attacker minus the defense target. If that number is less than 0, we'll cap the value at 0 (so that attacks can't heal targets).
+
+That's it! Thanks to the work we did earlier, getting an entity to cause damage is as simple as manipulating the target of the action.
 
 ## Handling Entity Death
+Now that we're dealing damage (and taking it), we need to deal with death conditions. When the target's health hits 0, we want to remove the entity from the game - if the player's health hits 0, we'll want the game to end completely (for now). Again, thanks to the work earlier, it's a simple change we'll need to make. First, in `entity.go`, we need to update the values of our stats to be pointers - allowing us to modify the values as we go:
+```diff
+@@ -45,8 +45,8 @@ type MeleeAction struct {
+ }
+ 
+ func (m *MeleeAction) performAction(e *Entity) {
+-       damage := int(math.Max(0, float64(e.power-m.targetEntity.defense)))
+-       m.targetEntity.currentHP -= damage
++       damage := int(math.Max(0, float64(*e.power-*m.targetEntity.defense)))
++       *m.targetEntity.currentHP -= damage
+        fmt.Printf("Entity attacked for %d damage\n", damage)
+ }
+ 
+@@ -76,10 +76,10 @@ type Entity struct {
+        planner           Planner
+        drawableEntity    *DrawableEntity
+        movementActionSet map[MovementAction]bool
+-       maxHP             int
+-       currentHP         int
+-       defense           int
+-       power             int
++       maxHP             *int
++       currentHP         *int
++       defense           *int
++       power             *int
+        isPlayer          bool
+        FOVCalc           *fov.View
+ }
+@@ -91,10 +91,10 @@ func initEntity(g *Game, m rl.Vector2, gl Glyph, t color.RGBA, pl Planner, vr in
+                planner:           pl,
+                drawableEntity:    initDrawableEntity(g, m, gl, t),
+                movementActionSet: map[MovementAction]bool{},
+-               maxHP:             mh,
+-               currentHP:         mh,
+-               defense:           d,
+-               power:             p,
++               maxHP:             &mh,
++               currentHP:         &mh,
++               defense:           &d,
++               power:             &p,
+                isPlayer:          false,
+                FOVCalc:           fov.New(),
+        }
+```
+
+Then, we can easily remove entities from the game when they die by ensuring they don't end up in the entities list on the frame after they die. In `game.go`:
+```diff
+@@ -75,10 +75,14 @@ func (g *Game) update() {
+ 
+        // Update the enemies
+        if g.state == Playing {
++               newEntities := []Entity{}
+                for _, e := range g.gameMap.Entities {
+-
+                        e.update()
++                       if *e.currentHP > 0 {
++                               newEntities = append(newEntities, e)
++                       }
+                }
++               g.gameMap.Entities = newEntities
+        }
+ 
+        // Update the camera
+```
+
+If you run the game now, enemies will die (i.e. be deleted) when they get killed. Now, for the player. Still in `game.go`:
+```diff
+@@ -1,6 +1,8 @@
+ package main
+ 
+ import (
++       "fmt"
++
+        rl "github.com/gen2brain/raylib-go/raylib"
+        paths "github.com/solarlune/paths"
+ )
+@@ -19,6 +21,7 @@ type GameState int
+ const (
+        WaitingForInput GameState = iota
+        Playing
++       WaitingToPlay
+ )
+ 
+ type Game struct {
+@@ -70,11 +73,24 @@ func (g *Game) render() {
+ }
+ 
+ func (g *Game) update() {
+-       // Update the player
+-       g.player.update()
++       switch g.state {
++       case WaitingForInput:
++               // Check to see if we should still be playing
++               if *g.player.currentHP <= 0 {
++                       g.state = WaitingToPlay
++                       fmt.Println("You died")
++               } else {
++                       // Update the player
++                       g.player.update()
++
++                       // Update the camera
++                       g.camera.Target = g.getCameraTarget()
++
++                       // Update the cooldown timer
++                       g.playerInputCooldownCounter = max(0, g.playerInputCooldownCounter-1)
+ 
+-       // Update the enemies
+-       if g.state == Playing {
++               }
++       case Playing:
+                newEntities := []Entity{}
+                for _, e := range g.gameMap.Entities {
+                        e.update()
+@@ -82,17 +98,15 @@ func (g *Game) update() {
+                                newEntities = append(newEntities, e)
+                        }
+                }
++               // Update the enemies
+                g.gameMap.Entities = newEntities
+-       }
+ 
+-       // Update the camera
+-       g.camera.Target = g.getCameraTarget()
+-
+-       // Update the cooldown timer
+-       g.playerInputCooldownCounter = max(0, g.playerInputCooldownCounter-1)
++               // Set the state to WaitingForInput to give player control
++               g.state = WaitingForInput
++       case WaitingToPlay:
++               // Do nothing
++       }
+ 
+-       // Set the state to WaitingForInput to give player control
+-       g.state = WaitingForInput
+ }
+ 
+ func (g *Game) handleInput() {
+```
+
+Here, we've actually shifted the update cadence of the game to look at game states. If we're waiting for input, we only want to process player input (remember, when the player is updated, we shift the state to 'playing'). When we're playing, the game should be responding to the player's input. When the player dies (the check against the player's currentHP), we shift to a brand new state - WaitingToPlay. Right now, this state is more or less a 'black hole'. But this state can be useful for starting a new game (or restarting the game), or moving to a post-action screen in the future.
+
+## Handlers and Corpses, Oh My!
+For the last section of this chapter, we're going to do two (relatively) minor things. First, we want to replace dead entities with corpses - the sterotypical red '%' character.
+
+Whenever an entity (including the player) dies, we want this action to occur. So let's a function to all entities that removes the entity, and replaces it with a corpse. First, we need an entity - the corpse. We'll make this corpse with its own glyph, so let's start there - in `glyphs.go`:
+```diff
+@@ -12,3 +12,6 @@ var WallGlyph Glyph = Glyph{GX: 3, GY: 2}   // #
+ // Enemy glyphs
+ var TrollGlyph Glyph = Glyph{GX: 4, GY: 5}  // T
+ var GoblinGlyph Glyph = Glyph{GX: 7, GY: 6} // g
++
++// Item glyphs
++var CorpseGlyph Glyph = Glyph{GX: 5, GY: 2} // %
+```
+
+Next, we need a way to place the corpse. Right now, we have 'entity' concepts - but those are really moveable entities. We should have a concept for non-movable entities (items, if you will) that will still occupy space on the board but are walkable and can be interacted with. Let's create a new file `item.go` and add the following:
+```
+package main
+
+import (
+	"image/color"
+
+	rl "github.com/gen2brain/raylib-go/raylib"
+)
+
+type ItemTemplate struct {
+	glyph Glyph
+	color color.RGBA
+}
+
+type Item struct {
+	game           *Game
+	drawableEntity *DrawableEntity
+}
+
+var (
+	Corpse = ItemTemplate{glyph: CorpseGlyph, color: rl.Red}
+)
+
+func (i *ItemTemplate) Spawn(g *Game, m rl.Vector2) *Item {
+	return initItem(g, m, i.glyph, i.color)
+}
+
+func initItem(g *Game, m rl.Vector2, gl Glyph, t color.RGBA) *Item {
+	return &Item{
+		game:           g,
+		drawableEntity: initDrawableEntity(g, m, gl, t),
+	}
+}
+
+func (i *Item) render() {
+	i.drawableEntity.render()
+}
+```
+
+This should look very similar to `entity.go`, and that's on purpose - we want to treat items as entities that can't move and don't update, but simply exist and render (until they're picked up - but we'll get to that later).
+
+Now that we have a concept of items - with the corpse being our first item implemented - let's add them to the game. In `game_map.go`:
+```diff
+@@ -14,6 +14,7 @@ type GameMap struct {
+        VisibleTiles  []bool
+        ExploredTiles []bool
+        Entities      []Entity
++       Items         []Item
+        Width         int
+        Height        int
+ }
+```
+
+Finally, we need to add the hook for rendering items, in `game.go`:
+```diff
+@@ -62,6 +62,9 @@ func (g *Game) render() {
+        rl.ClearBackground(rl.Black)
+        rl.BeginMode2D(g.camera)
+        g.gameMap.render()
++       for _, i := range g.gameMap.Items {
++               if g.player.FOVCalc.IsVisible(int(i.drawableEntity.mapCoords.X), int(i.drawableEntity.mapCoords.Y)) {
++			i.render()
++		}
++       }
+        for _, e := range g.gameMap.Entities {
+                if g.player.FOVCalc.IsVisible(int(e.drawableEntity.mapCoords.X), int(e.drawableEntity.mapCoords.Y)) {
+                        e.render()
+```
+Now that the pieces are in place, let's revisit our death code. When an entity dies, all we need to do is spawn a corpse in its' place. In `game.go`:
+```diff
+@@ -81,6 +83,7 @@ func (g *Game) update() {
+                // Check to see if we should still be playing
+                if *g.player.currentHP <= 0 {
+                        g.state = WaitingToPlay
++                       g.gameMap.Items = append(g.gameMap.Items, *Corpse.Spawn(g, g.player.drawableEntity.mapCoords))
+                        fmt.Println("You died")
+                } else {
+                        // Update the player
+@@ -99,6 +102,8 @@ func (g *Game) update() {
+                        e.update()
+                        if *e.currentHP > 0 {
+                                newEntities = append(newEntities, e)
++                       } else {
++                               g.gameMap.Items = append(g.gameMap.Items, *Corpse.Spawn(g, e.drawableEntity.mapCoords))
+                        }
+                }
+                // Update the enemies
+```
+
+Now, when an entity dies, the entity is replaced with a corpse that will be rendered as long as it's visible!
+
+For the final piece of this section, we're going to refactor the input handling a bit. This will be more useful later, but right now when you die, none of the inputs that are being processed are used (and don't make sense in the context of the game). We'll address this by using different input handlers focused on different context.
+
+Let's add a new file, `handler.go`, and add the following:
+```
+package main
+
+import rl "github.com/gen2brain/raylib-go/raylib"
+
+type Handler interface {
+	handleInput()
+}
+
+type GameHandler struct {
+	game *Game
+}
+
+func (g *GameHandler) handleInput() {
+	if g.game.playerInputCooldownCounter <= 0 {
+		processedKey := false
+		for key, action := range MOVEMENT_KEYS {
+			if rl.IsKeyDown(key) {
+				g.game.player.movementActionSet[action] = true
+				processedKey = true
+				g.game.state = Playing
+			}
+		}
+
+		// If we processed a key, reset the cooldown timer
+		if processedKey {
+			g.game.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
+		}
+	}
+}
+```
+
+You'll notice that the handler is essentially the same as the `handleInput` function, but with a GameHandler as a receiver. Therefore, it should come as no surprise what `game.go` looks like:
+```diff
+@@ -32,6 +32,7 @@ type Game struct {
+        pathGrid                   *paths.Grid
+        camera                     rl.Camera2D
+        state                      GameState
++       handler                    Handler
+ }
+ 
+ func initGame() Game {
+@@ -50,6 +51,7 @@ func initGame() Game {
+                Rotation: 0,
+                Zoom:     cameraZoom,
+        }
++       game.handler = &GameHandler{game: &game}
+        return game
+ }
+ 
+@@ -117,24 +119,6 @@ func (g *Game) update() {
+ 
+ }
+ 
+-func (g *Game) handleInput() {
+-       if g.playerInputCooldownCounter <= 0 {
+-               processedKey := false
+-               for key, action := range MOVEMENT_KEYS {
+-                       if rl.IsKeyDown(key) {
+-                               g.player.movementActionSet[action] = true
+-                               processedKey = true
+-                               g.state = Playing
+-                       }
+-               }
+-
+-               // If we processed a key, reset the cooldown timer
+-               if processedKey {
+-                       g.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
+-               }
+-       }
+-}
+-
+ func (g *Game) getCameraTarget() rl.Vector2 {
+        return rl.Vector2{X: g.player.drawableEntity.mapCoords.X * float32(BASE_SPRITE_WIDTH), Y: g.player.drawableEntity.mapCoords.Y * float32(BASE_SPRITE_HEIGHT)}
+ }
+```
+
+The final piece is to trigger the input via the handler. In `dekstop_env.go`:
+```diff
+@@ -12,7 +12,7 @@ var WindowHeight int = GridHeight * BASE_SPRITE_HEIGHT
+ 
+ func (game *Game) run() {
+        for !rl.WindowShouldClose() {
+-               game.handleInput()
++               game.handler.handleInput()
+                game.update()
+                game.render()
+        }
+```
 
 ## Wrapping Up
