@@ -1103,36 +1103,32 @@ Let's add a new file, `handler.go`, and add the following:
 ```
 package main
 
-import rl "github.com/gen2brain/raylib-go/raylib"
+import (
+	rl "github.com/gen2brain/raylib-go/raylib"
+)
 
 type Handler interface {
-	handleInput()
+	handleInput() bool
 }
 
 type GameHandler struct {
 	game *Game
 }
 
-func (g *GameHandler) handleInput() {
-	if g.game.playerInputCooldownCounter <= 0 {
-		processedKey := false
-		for key, action := range MOVEMENT_KEYS {
-			if rl.IsKeyDown(key) {
-				g.game.player.movementActionSet[action] = true
-				processedKey = true
-				g.game.state = Playing
-			}
-		}
-
-		// If we processed a key, reset the cooldown timer
-		if processedKey {
-			g.game.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
+func (g *GameHandler) handleInput() bool {
+	processedKey := false
+	for key, action := range MOVEMENT_KEYS {
+		if rl.IsKeyDown(key) {
+			g.game.player.movementActionSet[action] = true
+			processedKey = true
 		}
 	}
+
+	return processedKey
 }
 ```
 
-You'll notice that the handler is essentially the same as the `handleInput` function, but with a GameHandler as a receiver. Therefore, it should come as no surprise what `game.go` looks like:
+You'll notice that the handler is similar to the old `handleInput` function - this handler doesn't have any game-specific logic (such as updating states or counters), it just takes input, logs the input in the player entity, and returns whether any key was pressed. With this handler, let's update `game.go`:
 ```diff
 @@ -32,6 +32,7 @@ type Game struct {
         pathGrid                   *paths.Grid
@@ -1150,44 +1146,33 @@ You'll notice that the handler is essentially the same as the `handleInput` func
         return game
  }
  
-@@ -117,24 +119,6 @@ func (g *Game) update() {
- 
+@@ -118,18 +120,16 @@ func (g *Game) update() {
  }
  
--func (g *Game) handleInput() {
+ func (g *Game) handleInput() {
 -       if g.playerInputCooldownCounter <= 0 {
--               processedKey := false
++       switch g.state {
++       case WaitingForInput:
+                processedKey := false
 -               for key, action := range MOVEMENT_KEYS {
 -                       if rl.IsKeyDown(key) {
 -                               g.player.movementActionSet[action] = true
 -                               processedKey = true
 -                               g.state = Playing
 -                       }
--               }
--
--               // If we processed a key, reset the cooldown timer
--               if processedKey {
--                       g.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
--               }
--       }
--}
--
- func (g *Game) getCameraTarget() rl.Vector2 {
-        return rl.Vector2{X: g.player.drawableEntity.mapCoords.X * float32(BASE_SPRITE_WIDTH), Y: g.player.drawableEntity.mapCoords.Y * float32(BASE_SPRITE_HEIGHT)}
- }
-```
-
-The final piece is to trigger the input via the handler. In `dekstop_env.go`:
-```diff
-@@ -12,7 +12,7 @@ var WindowHeight int = GridHeight * BASE_SPRITE_HEIGHT
++               if g.playerInputCooldownCounter <= 0 {
++                       processedKey = g.handler.handleInput()
+                }
  
- func (game *Game) run() {
-        for !rl.WindowShouldClose() {
--               game.handleInput()
-+               game.handler.handleInput()
-                game.update()
-                game.render()
+                // If we processed a key, reset the cooldown timer
+                if processedKey {
++                       g.state = Playing
+                        g.playerInputCooldownCounter = PLAYER_INPUT_COOLDOWN
+                }
         }
 ```
 
+Eventually, when we have other handlers, we'll map those to other states and add additional case statements.
+
 ## Wrapping Up
+Phew - that was a long one. While the end result is that the entities we already had displayed were simply moving and attacking, the extra work done here hopefully will make the next few sections regarding items and powerups easier to digest, and easier to implement. For now, though, we have a game starting to take shape, with a goal (killing monsters) and an end condition (monsters killing you). Next time, we'll start surfacing some information to the player in an easier to digest format.
