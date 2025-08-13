@@ -66,6 +66,25 @@ Before we dive in, as is becoming tradition, there's a small bug fix/refactor ta
 ```
 
 ## Defining Interface Colors
+In order to start our interface, we'll first want to store some of the context-specific colors used in the rest of this part. Some of the colors (such as black and white, or entity colors) are fine as raylib definitions (i.e. `rl.White`). But especially as more enemies and items are added, we'll want to have colors outside the pre-defined palette. Create a new file `colors.go` and add the following:
+```diff
+package main
+
+import (
+	"image/color"
+
+	rl "github.com/gen2brain/raylib-go/raylib"
+)
+
+var playerAttack color.RGBA = color.RGBA{0xE0, 0xE0, 0xE0, 1}
+var enemyAttack color.RGBA = color.RGBA{0xFF, 0xC0, 0xC0, 1}
+var playerDie color.RGBA = color.RGBA{0xFF, 0x30, 0x30, 1}
+var enemyDie color.RGBA = color.RGBA{0xFF, 0xA0, 0xA0, 1}
+var welcomeText color.RGBA = color.RGBA{0x20, 0xA0, 0xFF, 1}
+var barText color.RGBA = rl.White
+var barFilled color.RGBA = color.RGBA{0x0, 0x60, 0x0, 1}
+var barEmpty color.RGBA = color.RGBA{0x40, 0x10, 0x10, 1}
+```
 
 ## Rendering the health bar
 
